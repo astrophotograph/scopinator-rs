@@ -6,15 +6,20 @@
 //! live copy of the properties and send what they are asked to send.
 
 mod camera;
+mod filter_wheel;
+mod focuser;
 mod mount;
 
 pub use camera::IndiCamera;
+pub use filter_wheel::IndiFilterWheel;
+pub use focuser::IndiFocuser;
 pub use mount::IndiMount;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use scopinator_indi::protocol::message::{IndiMessage, PropertyUpdate};
-use scopinator_indi::protocol::property::SwitchState;
+use scopinator_indi::protocol::property::{PropertyState, SwitchState};
 use scopinator_indi::{IndiDevice, IndiError, Property};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
@@ -115,22 +120,26 @@ pub(crate) async fn set_numbers(
         .map_err(neutral)
 }
 
-/// Connect the driver to its hardware, wait until it has defined
-/// `essential`, the property its kind of device cannot be without, and
+/// Connect the driver to its hardware, wait until it has defined one of
+/// `essential`, the properties its kind of device cannot be without, and
 /// then until it has stopped defining things. Most drivers define nearly
 /// everything only once they are connected.
-pub(crate) async fn connect(device: &IndiDevice, essential: &str) -> Result<(), ScopinatorError> {
+pub(crate) async fn connect(
+    device: &IndiDevice,
+    essential: &[&str],
+) -> Result<(), ScopinatorError> {
     device.connect(CONNECT_TIMEOUT).await.map_err(neutral)?;
-    device
-        .client()
-        .wait_for(device.name(), essential, DEFINITIONS_TIMEOUT, |_| true)
-        .await
-        .map_err(|_| {
-            ScopinatorError::Backend(format!(
-                "{} is connected but has no {essential}: is it the right kind of device?",
-                device.name()
-            ))
-        })?;
+    let deadline = tokio::time::Instant::now() + DEFINITIONS_TIMEOUT;
+    while !essential.iter().any(|property| device.has(property)) {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(ScopinatorError::Backend(format!(
+                "{} is connected but has no {}: is it the right kind of device?",
+                device.name(),
+                essential.join(" or ")
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     definitions_settled(device).await;
     Ok(())
 }
@@ -187,6 +196,80 @@ pub(crate) fn neutral(error: IndiError) -> ScopinatorError {
         IndiError::OutOfRange { .. } => ScopinatorError::OutOfRange(error.to_string()),
         IndiError::Timeout => ScopinatorError::Timeout,
         other => ScopinatorError::Indi(other),
+    }
+}
+
+/// The limits member `member` of `property` was defined with, if it has
+/// any (INDI says "no limits" with a maximum equal to the minimum).
+pub(crate) fn limits(device: &IndiDevice, property: &str, member: &str) -> Option<(f64, f64)> {
+    let property = device.property(property)?;
+    let limits = property
+        .members
+        .iter()
+        .find(|defined| defined.name == member)?
+        .limits
+        .as_ref()?;
+    (limits.max > limits.min).then_some((limits.min, limits.max))
+}
+
+/// Write numbers that start something (a move, a turn of the wheel) and
+/// wait to hear what the driver made of it: an answer of `Alert` is the
+/// error, with the driver's message. A driver that says nothing within two
+/// seconds is taken to have started.
+pub(crate) async fn start(
+    device: &IndiDevice,
+    property: &str,
+    values: &[(&str, f64)],
+    what: &str,
+) -> Result<(), ScopinatorError> {
+    // Listen before asking, so that the answer cannot be missed.
+    let mut messages = device.client().subscribe();
+    set_numbers(device, property, values).await?;
+    let deadline = tokio::time::Instant::now() + ANSWER_TIMEOUT;
+    match next_update(device, &mut messages, property, deadline).await? {
+        Some(answer) if answer.state == Some(PropertyState::Alert) => {
+            Err(ScopinatorError::Backend(format!(
+                "{} refused {what}: {}",
+                device.name(),
+                answer.message.as_deref().unwrap_or("no reason given")
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether something started from here has been seen to end. A property
+/// that goes to `Alert` while it has not is the failure of what was
+/// started, and is told once.
+#[derive(Debug, Default)]
+pub(crate) struct Started(AtomicBool);
+
+impl Started {
+    pub(crate) fn set(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+
+    /// True while `property` is `Busy`. `what` names what was started, for
+    /// the error.
+    pub(crate) fn busy(&self, property: &Property, what: &str) -> Result<bool, ScopinatorError> {
+        match property.state {
+            PropertyState::Busy => Ok(true),
+            PropertyState::Alert if self.0.swap(false, Ordering::SeqCst) => {
+                Err(ScopinatorError::Backend(format!(
+                    "{what} failed: {}",
+                    property.message.as_deref().unwrap_or("no reason given")
+                )))
+            }
+            PropertyState::Alert => Ok(false),
+            _ => {
+                self.clear();
+                Ok(false)
+            }
+        }
     }
 }
 

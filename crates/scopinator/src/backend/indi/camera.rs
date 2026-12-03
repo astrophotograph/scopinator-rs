@@ -107,17 +107,8 @@ impl IndiCamera {
         }));
     }
 
-    /// The limits member `member` of `property` was defined with, if it has
-    /// any (INDI says "no limits" with a maximum equal to the minimum).
     fn limits(&self, property: &str, member: &str) -> Option<(f64, f64)> {
-        let property = self.device.property(property)?;
-        let limits = property
-            .members
-            .iter()
-            .find(|defined| defined.name == member)?
-            .limits
-            .as_ref()?;
-        (limits.max > limits.min).then_some((limits.min, limits.max))
+        super::limits(&self.device, property, member)
     }
 
     /// Where the driver keeps `what` ("Gain" or "Offset"): in a property of
@@ -355,7 +346,7 @@ impl Device for IndiCamera {
     /// Connect the driver to its camera, ask the server for the camera's
     /// images, and wait until the driver has defined what it has.
     async fn connect(&self) -> Result<(), ScopinatorError> {
-        super::connect(&self.device, names::CCD_EXPOSURE).await?;
+        super::connect(&self.device, &[names::CCD_EXPOSURE]).await?;
         self.listen();
         self.device
             .client()

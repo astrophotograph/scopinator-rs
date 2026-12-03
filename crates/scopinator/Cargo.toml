@@ -40,3 +40,7 @@ required-features = ["indi"]
 [[example]]
 name = "indi_camera_check"
 required-features = ["indi"]
+
+[[example]]
+name = "indi_focus_wheel_check"
+required-features = ["indi"]

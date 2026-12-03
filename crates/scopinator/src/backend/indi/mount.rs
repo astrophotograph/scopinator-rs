@@ -198,7 +198,7 @@ impl Device for IndiMount {
     /// Connect the driver to its mount, and wait until it has defined what
     /// it has.
     async fn connect(&self) -> Result<(), ScopinatorError> {
-        super::connect(&self.device, names::EQUATORIAL_EOD_COORD).await
+        super::connect(&self.device, &[names::EQUATORIAL_EOD_COORD]).await
     }
 
     async fn disconnect(&self) -> Result<(), ScopinatorError> {

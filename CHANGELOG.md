@@ -40,8 +40,14 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   Bayer or three planes. Cooler, target temperature and cooler power where the driver has
   them. A failed exposure is reported once. Checked against `indi_simulator_ccd` with
   `examples/indi_camera_check.rs`.
-- There is no `IndiBackend` yet: the mount and camera are made from an `IndiDevice` by hand,
-  and the focuser and filter wheel are still to come.
+- `scopinator::backend::indi::IndiFocuser` and `IndiFilterWheel` (feature `indi`). The
+  focuser moves to a position when its driver has one and by amounts otherwise (inward for a
+  negative offset), refuses a position outside its travel before sending anything, and halts
+  where the driver can. The wheel counts positions from zero where INDI counts slots from one,
+  and gives a filter with no name in the driver `Filter n`. A move or turn that fails is
+  reported once. Checked against `indi_simulator_focus` and `indi_simulator_wheel` with
+  `examples/indi_focus_wheel_check.rs`.
+- There is no `IndiBackend` yet: each device is made from an `IndiDevice` by hand.
 
 ### Fixed
 
