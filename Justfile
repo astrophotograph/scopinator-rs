@@ -50,6 +50,22 @@ alpaca-sim-start:
 alpaca-sim-stop:
     tools/alpaca-sim.sh stop
 
+# --- INDI backend against the INDI simulators. ---
+
+# Start `indiserver` with the simulator drivers where nothing else can reach
+# it (a private network namespace, or a container published on 127.0.0.1),
+# run the INDI backend's simulator tests against it, and stop it. See
+# docs/indi.md.
+indi-sim-test:
+    tools/indi-sim.sh
+
+# Start the server and leave it running (stop with `just indi-sim-stop`).
+indi-sim-start:
+    tools/indi-sim.sh start
+
+indi-sim-stop:
+    tools/indi-sim.sh stop
+
 # --- Session corpus / conformance / cross-language parity. ---
 
 # Analyze the raw captures (firmware/command/event matrix + drift detection).

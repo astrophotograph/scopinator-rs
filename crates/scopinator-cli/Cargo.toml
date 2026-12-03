@@ -11,7 +11,7 @@ name = "scopinator"
 path = "src/main.rs"
 
 [dependencies]
-scopinator = { workspace = true, features = ["alpaca"] }
+scopinator = { workspace = true, features = ["alpaca", "indi"] }
 scopinator-seestar.workspace = true
 scopinator-types.workspace = true
 anyhow.workspace = true
@@ -24,5 +24,7 @@ chrono.workspace = true
 iana-time-zone = "0.1"
 
 [dev-dependencies]
+# For the fake INDI server shared with scopinator-indi's tests.
+quick-xml.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

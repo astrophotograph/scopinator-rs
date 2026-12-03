@@ -1559,6 +1559,7 @@ dependencies = [
  "chrono",
  "clap",
  "iana-time-zone",
+ "quick-xml",
  "scopinator",
  "scopinator-seestar",
  "scopinator-types",

@@ -13,6 +13,8 @@ pub enum BackendKind {
     /// Any mount, camera, focuser or filter wheel behind an ASCOM Alpaca
     /// server.
     Alpaca,
+    /// Any mount, camera, focuser or filter wheel behind an INDI server.
+    Indi,
 }
 
 impl BackendKind {
@@ -20,6 +22,7 @@ impl BackendKind {
         match self {
             Self::Seestar => "seestar",
             Self::Alpaca => "alpaca",
+            Self::Indi => "indi",
         }
     }
 }
@@ -27,8 +30,12 @@ impl BackendKind {
 /// The default port of an Alpaca server.
 pub const ALPACA_DEFAULT_PORT: u16 = 11111;
 
+/// The default port of an INDI server.
+pub const INDI_DEFAULT_PORT: u16 = 7624;
+
 /// What `--host` was given: a bare address, or a URL that names the backend
-/// (`alpaca://192.168.1.50:11111`, `seestar://192.168.1.100`).
+/// (`alpaca://192.168.1.50:11111`, `indi://192.168.1.60`,
+/// `seestar://192.168.1.100`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostArg {
     backend: Option<BackendKind>,
@@ -43,8 +50,9 @@ impl FromStr for HostArg {
         let (backend, rest) = match text.split_once("://") {
             Some(("seestar", rest)) => (Some(BackendKind::Seestar), rest),
             Some(("alpaca" | "http", rest)) => (Some(BackendKind::Alpaca), rest),
+            Some(("indi", rest)) => (Some(BackendKind::Indi), rest),
             Some((scheme, _)) => {
-                bail!("unknown backend `{scheme}://` (use seestar:// or alpaca://)")
+                bail!("unknown backend `{scheme}://` (use seestar://, alpaca:// or indi://)")
             }
             None => (None, text),
         };
@@ -75,6 +83,7 @@ impl FromStr for HostArg {
 pub enum Target {
     Seestar { host: Ipv4Addr },
     Alpaca { host: Ipv4Addr, port: u16 },
+    Indi { host: Ipv4Addr, port: u16 },
 }
 
 impl Target {
@@ -105,6 +114,10 @@ impl Target {
             BackendKind::Alpaca => Ok(Self::Alpaca {
                 host: host.host,
                 port: host.port.or(port).unwrap_or(ALPACA_DEFAULT_PORT),
+            }),
+            BackendKind::Indi => Ok(Self::Indi {
+                host: host.host,
+                port: host.port.or(port).unwrap_or(INDI_DEFAULT_PORT),
             }),
         }
     }
@@ -181,6 +194,46 @@ mod tests {
     }
 
     #[test]
+    fn an_indi_server_is_on_7624_unless_the_address_or_the_option_says_otherwise() {
+        assert_eq!(
+            target("indi://192.168.1.50", None, None).unwrap(),
+            Target::Indi {
+                host: IP,
+                port: 7624
+            }
+        );
+        assert_eq!(
+            target("indi://192.168.1.50:7625", None, Some(1)).unwrap(),
+            Target::Indi {
+                host: IP,
+                port: 7625
+            }
+        );
+        assert_eq!(
+            target("192.168.1.50", Some(BackendKind::Indi), None).unwrap(),
+            Target::Indi {
+                host: IP,
+                port: 7624
+            }
+        );
+        assert_eq!(
+            target("192.168.1.50", Some(BackendKind::Indi), Some(7700)).unwrap(),
+            Target::Indi {
+                host: IP,
+                port: 7700
+            }
+        );
+        // Said twice, the same way.
+        assert_eq!(
+            target("indi://192.168.1.50", Some(BackendKind::Indi), None).unwrap(),
+            Target::Indi {
+                host: IP,
+                port: 7624
+            }
+        );
+    }
+
+    #[test]
     fn the_port_in_a_url_wins_over_the_port_option() {
         assert_eq!(
             target("alpaca://192.168.1.50:32323", None, Some(1)).unwrap(),
@@ -196,7 +249,9 @@ mod tests {
         assert!(target("alpaca://192.168.1.50", Some(BackendKind::Seestar), None).is_err());
         assert!(target("seestar://192.168.1.50:4700", None, None).is_err());
         assert!(target("192.168.1.50", None, Some(4700)).is_err());
-        assert!(target("indi://192.168.1.50", None, None).is_err());
+        assert!(target("ascom://192.168.1.50", None, None).is_err());
+        assert!(target("indi://192.168.1.50", Some(BackendKind::Seestar), None).is_err());
+        assert!(target("alpaca://192.168.1.50", Some(BackendKind::Indi), None).is_err());
         assert!(target("telescope.local", None, None).is_err());
         assert!(target("192.168.1.50:port", Some(BackendKind::Alpaca), None).is_err());
         assert!(target("", None, None).is_err());

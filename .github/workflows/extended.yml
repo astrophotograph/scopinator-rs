@@ -4,6 +4,7 @@ name: Extended
 #   - Coverage report
 #   - Fuzz smoke runs (60s/target)
 #   - The Alpaca backend against the ASCOM simulators
+#   - The INDI backend against the INDI simulators
 #   - (Future) loom/shuttle/turmoil race tests
 #
 # Schedule: nightly UTC. Also dispatchable manually.
@@ -21,6 +22,11 @@ on:
       - 'crates/scopinator-alpaca/**'
       - 'crates/scopinator/src/backend/alpaca/**'
       - 'crates/scopinator/tests/alpaca_omnisim.rs'
+      - 'tools/indi-sim.sh'
+      - 'tools/indi-sim/**'
+      - 'crates/scopinator-indi/**'
+      - 'crates/scopinator/src/backend/indi/**'
+      - 'crates/scopinator/tests/indi_sim.rs'
 
 concurrency:
   group: extended-${{ github.ref }}
@@ -64,6 +70,23 @@ jobs:
       - name: simulator log
         if: failure()
         run: tail -100 "${XDG_CACHE_HOME:-$HOME/.cache}/scopinator/omnisim/run/sim.log" || true
+
+  indi-sim:
+    name: indi backend vs INDI simulators
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Builds a container with Debian's indiserver and simulator drivers,
+      # publishes it on 127.0.0.1, runs crates/scopinator/tests/indi_sim.rs
+      # against it and stops it.
+      - run: tools/indi-sim.sh
+        env:
+          INDI_SIM_MODE: docker
+      - name: server log
+        if: failure()
+        run: tail -100 "${XDG_CACHE_HOME:-$HOME/.cache}/scopinator/indi-sim/run/sim.log" || true
 
   fuzz-smoke:
     name: fuzz-smoke (${{ matrix.target }})

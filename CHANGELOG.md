@@ -60,8 +60,14 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   found again. A property that only repeats itself (a tracking mount's position) is no event.
 - `scopinator_indi::IndiClient::link_status`: the connection as it changes, with a count of
   reconnections, so that an outage too short to see is still known.
-- Not there yet for INDI: switches, the `indi://` address in the command line program, and a
-  run of the whole backend's moves against the simulators.
+- The command line program takes an INDI server as `--host indi://HOST[:PORT]` (port 7624
+  unless given) or `--backend indi`, for `status`, `goto`, `park` and `unpark`.
+- `tools/indi-sim.sh` (`just indi-sim-test`) runs the INDI backend against `indiserver` with
+  the telescope, CCD, focuser and filter wheel simulators: an installed `indiserver` in a
+  private network namespace, or a container published on 127.0.0.1. The suite is
+  `crates/scopinator/tests/indi_sim.rs`, and runs nightly in the `Extended` workflow.
+  `docs/indi.md` describes the backend, the run and what it found.
+- Not there yet for INDI: switches.
 
 ### Fixed
 
@@ -70,6 +76,8 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 - `scopinator-indi`: an update for a property that was defined as another kind of vector (a
   `setNumberVector` for a switch, say) is ignored. It used to put its values into the property,
   and stopped a debug build. Found by a property test of the store against a model.
+- INDI events: a focuser whose driver never reports `Busy` (the simulator's) now reports its
+  moves. Found by the run against the simulators.
 - `scopinator-seestar`: when the control connection is lost, the task that writes to it is
   stopped before the requests still waiting are answered with `Disconnected`. It could pick up
   one more command after that, which then waited out its whole response timeout. Found by

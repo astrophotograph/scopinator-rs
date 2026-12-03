@@ -177,7 +177,11 @@ pub(crate) fn changes(
             }
         }
         (Kind::Focuser, focuser::ABS_FOCUS_POSITION | focuser::REL_FOCUS_POSITION) => {
-            if finished {
+            let at = |property: &Property| property.number(focuser::FOCUS_ABSOLUTE_POSITION);
+            // A focuser that moves shows it; one that is too quick to show
+            // it (the simulator's) just has another position.
+            let moved = !busy(before) && at_rest(after) && at(before) != at(after);
+            if finished || moved {
                 let position = after
                     .number(focuser::FOCUS_ABSOLUTE_POSITION)
                     .map(steps)
@@ -661,6 +665,24 @@ mod tests {
                 Kind::Focuser,
                 &absolute("Busy", 5000.0),
                 &absolute("Alert", 5100.0)
+            )
+            .is_empty()
+        );
+
+        // A focuser that is never seen busy: it is somewhere else, and
+        // that was a move.
+        let quick = of(
+            Kind::Focuser,
+            &absolute("Ok", 5000.0),
+            &absolute("Ok", 6000.0),
+        );
+        assert_eq!(types(&quick), [EventType::FocuserMoveCompleted]);
+        assert!(matches!(quick[0].1, EventPayload::FocuserPosition(6000)));
+        assert!(
+            of(
+                Kind::Focuser,
+                &absolute("Ok", 5000.0),
+                &absolute("Ok", 5000.0)
             )
             .is_empty()
         );

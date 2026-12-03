@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use scopinator::backend::alpaca::{AlpacaBackend, AlpacaConfig};
+use scopinator::backend::indi::{IndiBackend, IndiConfig};
 use scopinator::{Backend, Mount, UnifiedEventBus, WaitOptions, wait_for_park, wait_for_slew};
 use scopinator_types::{Coordinates, Epoch, SlewState};
 
@@ -24,6 +25,31 @@ pub async fn connect_alpaca(host: Ipv4Addr, port: u16) -> Result<Arc<dyn Backend
     Ok(Arc::new(backend))
 }
 
+/// Connect to the INDI server at `host:port`.
+pub async fn connect_indi(host: Ipv4Addr, port: u16) -> Result<Arc<dyn Backend>> {
+    println!("Connecting to the INDI server at {host}:{port}...");
+    let backend = IndiBackend::connect(
+        host,
+        port,
+        IndiConfig::default(),
+        Arc::new(UnifiedEventBus::new(64)),
+    )
+    .await
+    .with_context(|| format!("could not connect to the INDI server at {host}:{port}"))?;
+    Ok(Arc::new(backend))
+}
+
+/// Connect to a server whose devices are driven through the neutral
+/// traits. `None` for a telescope that has commands of its own here.
+pub async fn connect(target: crate::target::Target) -> Result<Option<Arc<dyn Backend>>> {
+    use crate::target::Target;
+    Ok(match target {
+        Target::Seestar { .. } => None,
+        Target::Alpaca { host, port } => Some(connect_alpaca(host, port).await?),
+        Target::Indi { host, port } => Some(connect_indi(host, port).await?),
+    })
+}
+
 /// Run `command` on the backend, then disconnect whatever it returned.
 async fn with_backend<F>(backend: Arc<dyn Backend>, command: F) -> Result<()>
 where
@@ -31,7 +57,8 @@ where
 {
     let result = command(backend.as_ref()).await;
     // Leave devices connected on the server: other clients may be using
-    // them, and an Alpaca `Connected = false` disconnects them for everyone.
+    // them, and an Alpaca `Connected = false` or an INDI `DISCONNECT`
+    // disconnects them for everyone.
     drop(backend);
     result
 }
