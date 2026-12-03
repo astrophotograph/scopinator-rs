@@ -240,7 +240,28 @@ struct Shared {
     active_control: AtomicIsize,
     /// Broadcast of actions to the active connection.
     actions: broadcast::Sender<ServerAction>,
+    /// When set, the fake is a firmware 10.03 device: a successful
+    /// `verify_client` hands out a key envelope and arms the connection
+    /// (see `encrypt_messages`).
+    rpc1: Mutex<Option<EnvelopeMaker>>,
 }
+
+/// Makes the session of one connection from the challenge the client signed:
+/// the `data` of the key envelope, and the device's end of the session.
+pub type EnvelopeMaker =
+    Arc<dyn Fn(&str) -> (String, scopinator_seestar::rpc1::Session) + Send + Sync>;
+
+/// The requests a firmware 10.03 device still takes in plain text on a
+/// connection whose messages are encrypted (seestar-spec, secure
+/// communication R34).
+const PLAIN_ON_ARMED: [&str; 6] = [
+    "get_verify_str",
+    "verify_client",
+    "pi_set_ap",
+    "pi_get_ap",
+    "pi_station_set",
+    "test_connection",
+];
 
 /// One frame the fake image socket sends: an 80-byte header and a payload.
 #[derive(Clone, Debug)]
@@ -374,6 +395,7 @@ impl FakeSeestar {
             connections: AtomicUsize::new(0),
             active_control: AtomicIsize::new(0),
             actions,
+            rpc1: Mutex::new(None),
         });
 
         // Control accept loop. The handle is kept so tests can abort it (see
@@ -468,6 +490,24 @@ impl FakeSeestar {
     pub fn require_verify_marker(&self) -> &Self {
         self.respond_ok("get_verify_str", json!({"str": "fake-challenge"}));
         self.shared.marker_gate.store(true, Ordering::SeqCst);
+        self
+    }
+
+    /// Behave like firmware 10.03 on port 4700 (seestar-spec, secure
+    /// communication R29 to R43): answer `get_verify_str` with a challenge;
+    /// on a `verify_client` that is answered with code 0, put a key envelope
+    /// made by `maker` in the reply and arm the connection. An armed
+    /// connection takes requests as `rpc1:` records and answers them in
+    /// kind, sends its events as records, takes the six handshake and Wi-Fi
+    /// methods in plain text and answers those in plain text, and closes on
+    /// any other plain request or on a record it cannot open.
+    pub fn encrypt_messages(&self, maker: EnvelopeMaker) -> &Self {
+        self.respond_ok(
+            "get_verify_str",
+            json!({"str": "fake-challenge-of-32-characters."}),
+        );
+        self.respond_ok("verify_client", json!(0));
+        *self.shared.rpc1.lock().unwrap() = Some(maker);
         self
     }
 
@@ -674,6 +714,12 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
     let mut reader = BufReader::new(read_half);
     let mut actions = shared.actions.subscribe();
     let mut line = String::new();
+    // The device's end of this connection's record session, once a
+    // `verify_client` has armed it (see `encrypt_messages`).
+    let mut session: Option<(
+        scopinator_seestar::rpc1::Sealer,
+        scopinator_seestar::rpc1::Opener,
+    )> = None;
 
     loop {
         line.clear();
@@ -685,12 +731,34 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
                         shared.raw_lines.lock().unwrap().push(line.clone());
                         let trimmed = line.trim();
                         if trimmed.is_empty() { continue; }
+                        // A record is opened and then handled like any
+                        // request; its reply goes back as a record.
+                        let opened;
+                        let (trimmed, protected) = if scopinator_seestar::rpc1::is_record(trimmed) {
+                            let Some((_, opener)) = session.as_mut() else { return };
+                            match opener.open(trimmed) {
+                                Ok(message) => { opened = message; (opened.as_str(), true) }
+                                // The device closes on a record that fails.
+                                Err(_) => return,
+                            }
+                        } else {
+                            (trimmed, false)
+                        };
                         let Ok(msg) = serde_json::from_str::<Value>(trimmed) else { continue };
                         let method = msg.get("method").and_then(Value::as_str).unwrap_or("").to_string();
                         let id = msg.get("id").cloned().unwrap_or(Value::Null);
                         let msg_params = msg.get("params").cloned();
                         shared.received.lock().unwrap().push(msg);
 
+                        // Armed, and not one of the few plain requests still
+                        // taken: closed at once, with no reply.
+                        if session.is_some() && !protected && !PLAIN_ON_ARMED.contains(&method.as_str()) {
+                            return;
+                        }
+                        // A new challenge ends the session the connection had.
+                        if method == "get_verify_str" {
+                            session = None;
+                        }
                         if shared.drop_on.lock().unwrap().contains(&method) {
                             return; // drop without replying
                         }
@@ -705,44 +773,63 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
                         {
                             continue;
                         }
-                        if let Some(reply) =
-                            emulate_setting_call(&shared, &method, msg_params.as_ref(), trimmed)
-                        {
-                            let mut reply = reply;
-                            reply["id"] = id;
-                            let out = format!("{reply}\r\n");
-                            if write_half.write_all(out.as_bytes()).await.is_err() {
-                                return;
-                            }
-                            continue;
-                        }
-                        // Heartbeats (pi_get_time id:1) are answered generically.
-                        let mut response = shared
-                            .responses
-                            .lock()
-                            .unwrap()
-                            .get(&method)
-                            .cloned()
-                            // By default the fake is a legacy device: it has
-                            // no verification handshake.
-                            .or_else(|| (method == "get_verify_str").then(|| json!({
-                                "jsonrpc": "2.0",
-                                "method": method,
-                                "code": 103,
-                                "error": "method not found",
-                                "id": 0,
-                            })))
-                            .unwrap_or_else(|| json!({
-                                "jsonrpc": "2.0",
-                                "method": method,
-                                "code": 0,
-                                "result": {"echo_id": id},
-                                "id": 0,
-                            }));
+                        let mut response = match emulate_setting_call(&shared, &method, msg_params.as_ref(), trimmed) {
+                            Some(reply) => reply,
+                            // Heartbeats (pi_get_time id:1) are answered generically.
+                            None => shared
+                                .responses
+                                .lock()
+                                .unwrap()
+                                .get(&method)
+                                .cloned()
+                                // By default the fake is a legacy device: it has
+                                // no verification handshake.
+                                .or_else(|| (method == "get_verify_str").then(|| json!({
+                                    "jsonrpc": "2.0",
+                                    "method": method,
+                                    "code": 103,
+                                    "error": "method not found",
+                                    "id": 0,
+                                })))
+                                .unwrap_or_else(|| json!({
+                                    "jsonrpc": "2.0",
+                                    "method": method,
+                                    "code": 0,
+                                    "result": {"echo_id": id},
+                                    "id": 0,
+                                })),
+                        };
                         response["id"] = id;
-                        let out = format!("{response}\r\n");
+                        // A verified client of a 10.03 device gets the key
+                        // envelope, and the connection is armed from here.
+                        let mut arming = None;
+                        let maker = shared.rpc1.lock().unwrap().clone();
+                        if let Some(maker) = maker
+                            && method == "verify_client"
+                            && response.get("code").and_then(Value::as_i64) == Some(0)
+                        {
+                            let challenge = msg_params
+                                .as_ref()
+                                .and_then(|params| params.get("data"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let (data, device) = maker(challenge);
+                            response["result"] = json!({"key_envelope": {
+                                "version": 1, "wrap": "RSA-OAEP-SHA256", "kdf": "HKDF-SHA256",
+                                "cipher": "AES-128-GCM", "msg_fmt": "rpc1", "data": data,
+                            }});
+                            arming = Some(device.split());
+                        }
+                        // A reply takes the form of its request.
+                        let out = match (&mut session, protected) {
+                            (Some((sealer, _)), true) => sealer.seal(&response.to_string()).unwrap(),
+                            _ => format!("{response}\r\n"),
+                        };
                         if write_half.write_all(out.as_bytes()).await.is_err() {
                             return;
+                        }
+                        if arming.is_some() {
+                            session = arming;
                         }
                     }
                 }
@@ -750,7 +837,13 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
             action = actions.recv() => {
                 match action {
                     Ok(ServerAction::SendLine(s)) => {
-                        let s = if s.ends_with('\n') { s } else { format!("{s}\r\n") };
+                        // What the device sends by itself is a record on an
+                        // armed connection.
+                        let s = match &mut session {
+                            Some((sealer, _)) => sealer.seal(s.trim_end()).unwrap(),
+                            None if s.ends_with('\n') => s,
+                            None => format!("{s}\r\n"),
+                        };
                         if write_half.write_all(s.as_bytes()).await.is_err() { return; }
                     }
                     Ok(ServerAction::SendFragment(s)) => {

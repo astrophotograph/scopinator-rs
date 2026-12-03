@@ -6,6 +6,7 @@ pub mod error;
 pub mod event;
 pub mod protocol;
 pub mod response;
+pub mod rpc1;
 
 pub use auth::{InteropKey, Verification};
 pub use client::{

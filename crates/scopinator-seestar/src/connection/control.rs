@@ -70,6 +70,8 @@ struct LinkInfo {
     device: DeviceSummary,
     /// What this client calls itself, sent at each connect once set.
     identity: Option<crate::client::ClientIdentity>,
+    /// The current connection's messages are encrypted (`rpc1`).
+    encrypted: bool,
 }
 
 /// Link state and device identity, shared between the control loop and the
@@ -88,6 +90,15 @@ impl Link {
 
     fn set(&self, state: LinkState) {
         self.lock().state = state;
+    }
+
+    /// Whether the current connection's messages are encrypted.
+    pub(crate) fn encrypted(&self) -> bool {
+        self.lock().encrypted
+    }
+
+    fn set_encrypted(&self, encrypted: bool) {
+        self.lock().encrypted = encrypted;
     }
 
     /// The device's firmware version, once a `get_device_state` reply has
@@ -171,6 +182,43 @@ const ID_CONNECT_SET_TIME: u64 = 1005;
 /// awaited.
 const ID_CONNECT_IDENTITY: u64 = 1006;
 
+/// Ports on which the firmware does not ask for encrypted messages, though a
+/// `verify_client` there hands out a key envelope like any other: the second
+/// control port of the main imager and the wide camera's (seestar-spec,
+/// secure communication R33 and R36a). Whether they would even read a record
+/// is not known, so they are spoken to in plain text as before.
+const PLAIN_PORTS: [u16; 2] = [4701, json_rpc::WIDE_CONTROL_PORT];
+
+/// The write side of one connection: everything sent after negotiation goes
+/// through here, so that on an encrypted connection nothing leaves in plain
+/// text and the records' sequence numbers come from one place.
+struct Outbound {
+    half: tokio::io::WriteHalf<TcpStream>,
+    sealer: Option<crate::rpc1::Sealer>,
+}
+
+impl Outbound {
+    /// Send one wire line (a JSON message with its line break).
+    async fn send(&mut self, line: &str) -> std::io::Result<()> {
+        match &mut self.sealer {
+            None => self.half.write_all(line.as_bytes()).await,
+            Some(sealer) => {
+                let record = sealer
+                    .seal(line.trim_end_matches(['\r', '\n']))
+                    .map_err(std::io::Error::other)?;
+                self.half.write_all(record.as_bytes()).await
+            }
+        }
+    }
+}
+
+/// The read side of one connection: the socket's buffered reader and, on an
+/// encrypted connection, what opens its records.
+struct Inbound {
+    reader: BufReader<tokio::io::ReadHalf<TcpStream>>,
+    opener: Option<crate::rpc1::Opener>,
+}
+
 /// Run the control connection loop (reconnecting on failure).
 ///
 /// This is the top-level task for the control port. It connects to the
@@ -225,7 +273,21 @@ pub(crate) async fn run(
                 match crate::auth::negotiate(&mut reader, &mut write_half, interop_key.as_deref())
                     .await
                 {
-                    Ok(negotiated) => {
+                    Ok(mut negotiated) => {
+                        // An encrypted connection, if the device called for
+                        // one on a port where it means it.
+                        let (sealer, opener) = match negotiated.session.take() {
+                            Some(session) if !PLAIN_PORTS.contains(&addr.port()) => {
+                                let (sealer, opener) = session.split();
+                                (Some(sealer), Some(opener))
+                            }
+                            _ => (None, None),
+                        };
+                        link.set_encrypted(sealer.is_some());
+                        let mut out = Outbound {
+                            half: write_half,
+                            sealer,
+                        };
                         link.set(LinkState::Negotiated(negotiated.mode));
                         for msg in &negotiated.deferred {
                             if json_rpc::is_event(msg) {
@@ -238,7 +300,7 @@ pub(crate) async fn run(
                             let line = state
                                 .profile(negotiated.mode)
                                 .line(&Command::PiSetTime(time), ID_CONNECT_SET_TIME);
-                            if let Err(e) = write_half.write_all(line.as_bytes()).await {
+                            if let Err(e) = out.send(&line).await {
                                 warn!("failed to set the telescope clock at connect: {e}");
                             }
                         }
@@ -254,7 +316,7 @@ pub(crate) async fn run(
                                 },
                                 ID_CONNECT_IDENTITY,
                             );
-                            if let Err(e) = write_half.write_all(line.as_bytes()).await {
+                            if let Err(e) = out.send(&line).await {
                                 warn!("failed to send the client identity at connect: {e}");
                             }
                         }
@@ -264,7 +326,7 @@ pub(crate) async fn run(
                         let probe = state
                             .profile(negotiated.mode)
                             .line(&Command::GetDeviceState, ID_CONNECT_DEVICE_STATE);
-                        if let Err(e) = write_half.write_all(probe.as_bytes()).await {
+                        if let Err(e) = out.send(&probe).await {
                             warn!("failed to request device state at connect: {e}");
                         }
 
@@ -272,8 +334,8 @@ pub(crate) async fn run(
                         policy.reset();
 
                         run_connected(
-                            reader,
-                            write_half,
+                            Inbound { reader, opener },
+                            out,
                             negotiated.mode,
                             Arc::clone(&state),
                             Arc::clone(&request_rx),
@@ -283,6 +345,7 @@ pub(crate) async fn run(
                         .await;
 
                         connected.store(false, Ordering::Release);
+                        link.set_encrypted(false);
                         link.set(LinkState::Unknown);
                         info!("control connection lost, will reconnect");
                     }
@@ -330,8 +393,8 @@ pub(crate) async fn run(
 
 /// Run while connected: spawns reader, writer, and heartbeat tasks.
 async fn run_connected(
-    reader: BufReader<tokio::io::ReadHalf<TcpStream>>,
-    write_half: tokio::io::WriteHalf<TcpStream>,
+    inbound: Inbound,
+    out: Outbound,
     mode: Verification,
     state: Arc<ControlState>,
     request_rx: Arc<Mutex<mpsc::Receiver<ClientRequest>>>,
@@ -351,7 +414,7 @@ async fn run_connected(
 
         tokio::spawn(async move {
             writer_task(
-                write_half,
+                out,
                 &mut write_rx,
                 request_rx,
                 state,
@@ -367,7 +430,7 @@ async fn run_connected(
     let reader_handle = {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
-            reader_task(reader, state, event_tx).await;
+            reader_task(inbound, state, event_tx).await;
             let _ = reader_dead_tx.send(());
         })
     };
@@ -395,10 +458,14 @@ async fn run_connected(
 
 /// Reader task: reads lines from TCP, routes responses and events.
 async fn reader_task(
-    mut reader: BufReader<tokio::io::ReadHalf<TcpStream>>,
+    inbound: Inbound,
     state: Arc<ControlState>,
     event_tx: broadcast::Sender<SeestarEvent>,
 ) {
+    let Inbound {
+        mut reader,
+        mut opener,
+    } = inbound;
     let mut line = String::new();
 
     loop {
@@ -417,6 +484,29 @@ async fn reader_task(
                 if trimmed.is_empty() {
                     continue;
                 }
+
+                // On an encrypted connection replies and events come as
+                // records, with plain lines possible among them (the reply
+                // to a plain request, some forwarded events).
+                let opened;
+                let trimmed = if crate::rpc1::is_record(trimmed) {
+                    let Some(opener) = opener.as_mut() else {
+                        warn!("an encrypted record on a connection with no session; dropped");
+                        continue;
+                    };
+                    match opener.open(trimmed) {
+                        Ok(message) => {
+                            opened = message;
+                            opened.trim()
+                        }
+                        Err(e) => {
+                            warn!("unreadable record from telescope: {e}");
+                            continue;
+                        }
+                    }
+                } else {
+                    trimmed
+                };
 
                 let msg: serde_json::Value = match serde_json::from_str(trimmed) {
                     Ok(v) => v,
@@ -508,7 +598,7 @@ fn handle_response(msg: &serde_json::Value, state: &Arc<ControlState>) {
 
 /// Writer task: processes client requests and writes to TCP.
 async fn writer_task(
-    mut write_half: tokio::io::WriteHalf<TcpStream>,
+    mut out: Outbound,
     write_rx: &mut mpsc::Receiver<String>,
     request_rx: Arc<Mutex<mpsc::Receiver<ClientRequest>>>,
     state: Arc<ControlState>,
@@ -536,7 +626,7 @@ async fn writer_task(
 
                 trace!(id, method, "sending command");
 
-                if let Err(e) = write_half.write_all(line.as_bytes()).await {
+                if let Err(e) = out.send(&line).await {
                     error!("write error on control connection: {e}");
                     if let Some(sender) = state.pending.take(id) {
                         let _ = sender.send(Err(SeestarError::Disconnected));
@@ -547,7 +637,7 @@ async fn writer_task(
             // Heartbeat or other internal write
             Some(line) = write_rx.recv() => {
                 drop(req_rx);
-                if let Err(e) = write_half.write_all(line.as_bytes()).await {
+                if let Err(e) = out.send(&line).await {
                     error!("write error on control connection: {e}");
                     break;
                 }

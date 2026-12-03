@@ -78,6 +78,11 @@ pub struct Negotiated {
     /// (events, a greeting). The caller should route them as if they had
     /// arrived after negotiation.
     pub deferred: Vec<serde_json::Value>,
+    /// The record session, when the device said that this connection's
+    /// messages are to be encrypted (`rpc1`, firmware 10.03). Everything
+    /// sent from here on must then go through it: the device closes a
+    /// connection that sends anything else in plain text.
+    pub session: Option<crate::rpc1::Session>,
 }
 
 /// A loaded RSA signing key, ready to produce challenge signatures.
@@ -85,7 +90,15 @@ pub struct Negotiated {
 /// Constructed from a PEM file via [`InteropKey::from_pem`]. Cheap to clone
 /// (the inner key is `Arc`-wrapped).
 #[derive(Clone)]
-pub struct InteropKey(Arc<SigningKey<Sha1>>);
+pub struct InteropKey(Arc<KeyPair>);
+
+/// The key as the two things it is used for.
+struct KeyPair {
+    /// Signs the challenge of `verify_client`.
+    signing: SigningKey<Sha1>,
+    /// Unwraps the session secret of firmware 10.03's key envelope.
+    private: RsaPrivateKey,
+}
 
 impl std::fmt::Debug for InteropKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -128,8 +141,16 @@ impl InteropKey {
             ));
         };
 
-        let signing_key = SigningKey::<Sha1>::new(private_key);
-        Ok(Self(Arc::new(signing_key)))
+        let signing = SigningKey::<Sha1>::new(private_key.clone());
+        Ok(Self(Arc::new(KeyPair {
+            signing,
+            private: private_key,
+        })))
+    }
+
+    /// The private key, for unwrapping a key envelope.
+    pub(crate) fn private_key(&self) -> &RsaPrivateKey {
+        &self.0.private
     }
 }
 
@@ -155,18 +176,23 @@ where
         partial: Vec::new(),
         deferred: Vec::new(),
     };
-    let mode = negotiate_mode(&mut io, key).await?;
-    info!(?mode, "control connection verification negotiated");
+    let (mode, session) = negotiate_mode(&mut io, key).await?;
+    info!(
+        ?mode,
+        encrypted = session.is_some(),
+        "control connection verification negotiated"
+    );
     Ok(Negotiated {
         mode,
         deferred: io.deferred,
+        session,
     })
 }
 
 async fn negotiate_mode<R, W>(
     io: &mut HandshakeIo<'_, R, W>,
     key: Option<&InteropKey>,
-) -> Result<Verification, SeestarError>
+) -> Result<(Verification, Option<crate::rpc1::Session>), SeestarError>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -193,14 +219,14 @@ where
         // a relay or simulator that swallows the request is not a device
         // that demands verification.
         warn!("no reply to get_verify_str; treating the device as legacy");
-        return Ok(Verification::Legacy);
+        return Ok((Verification::Legacy, None));
     };
 
     if resp.get("code").and_then(|c| c.as_i64())
         == Some(i64::from(ErrorCode::MethodNotFound.code()))
     {
         debug!("get_verify_str is unknown to this device (legacy, no verification)");
-        return Ok(Verification::Legacy);
+        return Ok((Verification::Legacy, None));
     }
 
     let challenge = match (extract_challenge(&resp), key) {
@@ -208,7 +234,7 @@ where
         (Err(e), Some(_)) => return Err(e),
         (Err(e), None) => {
             warn!("unusable get_verify_str reply ({e}); treating the device as legacy");
-            return Ok(Verification::Legacy);
+            return Ok((Verification::Legacy, None));
         }
     };
 
@@ -221,7 +247,7 @@ where
         }))
         .await?;
         return match io.reply(ID_MARKER_PROBE, PROBE_TIMEOUT).await? {
-            Some(_) => Ok(Verification::Marker),
+            Some(_) => Ok((Verification::Marker, None)),
             None => Err(SeestarError::VerificationRequired),
         };
     };
@@ -241,7 +267,62 @@ where
         .await?
         .ok_or_else(timed_out)?;
     check_verify_client(&resp)?;
-    Ok(Verification::Handshake)
+    Ok((Verification::Handshake, session_of(&resp, key, &challenge)?))
+}
+
+/// The record session a successful `verify_client` reply calls for, if it
+/// calls for one.
+///
+/// The reply's `result.key_envelope.msg_fmt` says how the rest of the
+/// connection is carried: `rpc1` is whole-message encryption (firmware
+/// 10.03). `none`, `enc1` (encrypted Wi-Fi passwords only) and no `msg_fmt`
+/// at all (firmware 9.75; older firmware has no envelope) leave the messages
+/// in plain text.
+fn session_of(
+    reply: &serde_json::Value,
+    key: &InteropKey,
+    challenge: &str,
+) -> Result<Option<crate::rpc1::Session>, SeestarError> {
+    use crate::rpc1;
+
+    let Some(envelope) = reply.pointer("/result/key_envelope") else {
+        return Ok(None);
+    };
+    let member = |name: &str| envelope.get(name).and_then(|value| value.as_str());
+    match member("msg_fmt") {
+        None | Some("none" | "enc1") => Ok(None),
+        Some("rpc1") => {
+            // Not the wrapping, key derivation or cipher implemented here:
+            // carrying on would only get the connection closed.
+            for (name, known) in [
+                ("wrap", rpc1::WRAP),
+                ("kdf", rpc1::KDF),
+                ("cipher", rpc1::CIPHER),
+            ] {
+                if member(name) != Some(known) {
+                    return Err(SeestarError::AuthFailed(format!(
+                        "the telescope's key envelope has {name} {:?}, and this library knows {known:?}",
+                        member(name).unwrap_or("none")
+                    )));
+                }
+            }
+            let data = member("data").ok_or_else(|| {
+                SeestarError::AuthFailed("the telescope's key envelope has no data".to_string())
+            })?;
+            rpc1::Session::open_envelope(key, data, challenge)
+                .map(Some)
+                .map_err(|e| SeestarError::AuthFailed(e.to_string()))
+        }
+        // The official app refuses to go on here. Going on in plain text
+        // costs nothing: a device that wants more closes the connection.
+        Some(other) => {
+            warn!(
+                msg_fmt = other,
+                "the telescope names a message format this library does not know; using plain text"
+            );
+            Ok(None)
+        }
+    }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -354,7 +435,7 @@ fn extract_challenge(msg: &serde_json::Value) -> Result<String, SeestarError> {
 
 /// Sign the challenge string with RSA-PKCS1v15-SHA1, return base64.
 fn sign_challenge(key: &InteropKey, challenge: &str) -> String {
-    let sig: rsa::pkcs1v15::Signature = key.0.sign(challenge.as_bytes());
+    let sig: rsa::pkcs1v15::Signature = key.0.signing.sign(challenge.as_bytes());
     BASE64.encode(sig.to_bytes())
 }
 
@@ -399,7 +480,10 @@ mod tests {
     }
 
     fn interop_key_from_private(private_key: &RsaPrivateKey) -> InteropKey {
-        InteropKey(Arc::new(SigningKey::<Sha1>::new(private_key.clone())))
+        InteropKey(Arc::new(KeyPair {
+            signing: SigningKey::<Sha1>::new(private_key.clone()),
+            private: private_key.clone(),
+        }))
     }
 
     /// Run [`negotiate`] on a whole stream, as the control loop does.

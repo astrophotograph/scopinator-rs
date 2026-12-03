@@ -45,6 +45,9 @@ pub async fn status(host: Ipv4Addr, interop_key: Option<InteropKey>) -> Result<(
             println!("Firmware:  {fw}");
         }
     }
+    if client.is_encrypted() {
+        println!("Link:      encrypted (rpc1)");
+    }
 
     // Pi status
     if let Some(pi) = &state.pi_status {

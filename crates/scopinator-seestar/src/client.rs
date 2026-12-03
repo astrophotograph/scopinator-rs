@@ -917,6 +917,17 @@ impl SeestarClient {
         self.control_connected.load(Ordering::Acquire)
     }
 
+    /// True while the control connection's messages are encrypted: the
+    /// telescope called for it in the handshake (`rpc1`, firmware 10.03) and
+    /// every request, reply and event crosses as a sealed record. False on
+    /// older firmware, without an interop key, and while not connected.
+    ///
+    /// The encrypted connection has not yet been tried on a telescope
+    /// running 10.03; see [`rpc1`](crate::rpc1).
+    pub fn is_encrypted(&self) -> bool {
+        self.link.encrypted()
+    }
+
     /// Returns true if the imaging connection is currently alive.
     pub fn is_imaging_connected(&self) -> bool {
         self.imaging_connected.load(Ordering::Acquire)

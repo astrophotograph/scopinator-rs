@@ -533,7 +533,38 @@ and `lapse_ms`; no `camera_mode`. With the owner's agreement it was replaced:
 | `set_view_plan` with no params (restart the held plan) afterwards | 207 "fail to operate": nothing is held, so the clear did delete the plan |
 | `get_view_plan_stack_result` on 4700 and on 4702 | 103 "method not found" on both (also 103 on the S50, firmware 6.70) |
 
+### Firmware 10.03: encrypted control messages (from the spec, not from our hardware)
+
+Nothing in this section was seen on a telescope of ours: the S30 here is on 9.75. It is what
+the [seestar-spec](https://github.com/zmerlynn/seestar-spec) secure-communication chapter (at
+`cb1c987`, R29 to R44) says of firmware 10.03, mostly read from the firmware and partly
+observed by its authors on one S50 Pro on 2026-12-01, and what this client does about it.
+
+- After a successful `verify_client` on port 4700, the telescope takes requests only as
+  `rpc1:` records: one line holding the base64 of a 36-byte header, the AES-128-GCM ciphertext
+  of the whole JSON message, and the tag. A plain request other than `get_verify_str`,
+  `verify_client`, `pi_set_ap`, `pi_get_ap`, `pi_station_set` and `test_connection` makes it
+  close the connection without a reply. Releases up to 0.8.4 sent everything in plain text,
+  heartbeat included, so they cannot keep a control connection to such a telescope.
+- The keys come from 48 bytes in `result.key_envelope.data` of the `verify_client` reply,
+  wrapped (RSA-OAEP, SHA-256, labelled with the challenge) to the public half of the key the
+  client signed with. So the interop key that passes the handshake is also the key that reads
+  the envelope; no other secret is involved. `key_envelope.msg_fmt` says what the connection
+  uses: `rpc1`, `enc1` (Wi-Fi passwords only, as on 9.75) or `none`.
+- Replies take the form of their request. Events the telescope sends by itself come as
+  records; a plain line can still turn up among them and is read as before.
+- Ports 4701 and 4702 (the wide camera) are not covered by this, and are spoken to in plain
+  text as before. The image port is not mentioned by the spec's change.
+- The client does this by itself (`scopinator_seestar::rpc1`, `SeestarClient::is_encrypted`),
+  and its records agree byte for byte with the known answer of the spec's reference
+  implementation. Against a real telescope on 10.03 it is untested.
+- This is not strong protection and should not be taken for it: the key is the same in every
+  copy of the official app, a recorded handshake can be opened by anyone who has it, and the
+  telescope does not prove who it is.
+
 ## Not yet observed
+
+- Anything on firmware 10.03: see the section above.
 
 - Firmware between 7.06 and 9.75. The marker passes the gate on 6.70 (hardware) and 7.06 (corpus)
   and does not on 9.75 (hardware); where it stopped is unknown, so the client probes for it per

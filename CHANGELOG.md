@@ -5,7 +5,32 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-03
+
+An INDI backend, and support for the encrypted control connection of Seestar firmware 10.03.
+
+> **Firmware 10.03 support is untested on a telescope.** It was written from the
+> [seestar-spec](https://github.com/zmerlynn/seestar-spec) and checked against that project's
+> reference implementation and against a simulated telescope that enforces the firmware's
+> rules as the spec describes them. No telescope running 10.03 has been tried with this
+> release. If you have one, please report what `scopinator status` does. Telescopes on older
+> firmware are handled as before.
+
+The INDI backend has been run against INDI's simulator drivers only, not against real
+hardware. `auth::Negotiated` gained a public field (see Changed).
+
 ### Added
+
+- **Seestar firmware 10.03.** That firmware takes control requests only as encrypted records
+  (`rpc1`) once the handshake is done, and closes the connection on anything else, so earlier
+  releases cannot keep a control connection to it. The client now does this by itself: it
+  unwraps the key envelope of the `verify_client` reply with the interop key it signed with,
+  and from then on seals every request, the heartbeat included, and opens every reply and
+  event. Nothing changes for older firmware, for a connection without an interop key, or for
+  the wide camera's port. `SeestarClient::is_encrypted` says which it is, and
+  `scopinator_seestar::rpc1` has the record format for anyone who needs it. This follows the
+  [seestar-spec](https://github.com/zmerlynn/seestar-spec) at `cb1c987` and matches the known
+  answer of its reference implementation; **it has not been run against a telescope on 10.03**.
 
 - `scopinator-indi` can read what an INDI server sends: `protocol::message` (property
   definitions, updates, deletions, text messages) and `protocol::parse::StreamParser`, which
@@ -82,6 +107,11 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   stopped before the requests still waiting are answered with `Disconnected`. It could pick up
   one more command after that, which then waited out its whole response timeout. Found by
   reading the code for a loom model, which now shows it (`just loom`).
+
+### Changed
+
+- `scopinator_seestar::auth::Negotiated` has a new public field, `session`. Code that builds
+  one by hand needs it.
 
 ### Tests
 
@@ -603,7 +633,8 @@ Command and event modelling checked against captured sessions from a Seestar S30
 - RSA interop-key authentication for Seestar firmware 7.18 and later ([#1](https://github.com/astrophotograph/scopinator-rs/pull/1)).
 - More settings ([#2](https://github.com/astrophotograph/scopinator-rs/pull/2)).
 
-[Unreleased]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/astrophotograph/scopinator-rs/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.1...v0.8.2
