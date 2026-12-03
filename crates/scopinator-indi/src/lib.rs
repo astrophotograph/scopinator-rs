@@ -9,7 +9,7 @@ pub mod protocol;
 pub mod standard;
 pub mod store;
 
-pub use client::{BlobArrival, BlobListener, IndiClient, IndiClientConfig};
+pub use client::{BlobArrival, BlobListener, IndiClient, IndiClientConfig, LinkStatus};
 pub use device::IndiDevice;
 pub use error::IndiError;
 pub use store::Property;

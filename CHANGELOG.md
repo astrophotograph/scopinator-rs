@@ -47,7 +47,21 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   and gives a filter with no name in the driver `Filter n`. A move or turn that fails is
   reported once. Checked against `indi_simulator_focus` and `indi_simulator_wheel` with
   `examples/indi_focus_wheel_check.rs`.
-- There is no `IndiBackend` yet: each device is made from an `IndiDevice` by hand.
+- `scopinator::backend::indi::IndiBackend` and `IndiConfig` (feature `indi`): one INDI server
+  as a `Backend`. It finds the server's devices by what their drivers say they are, takes the
+  first telescope, focuser and filter wheel and every camera (or the ones named in the
+  configuration), and connects them. A filter wheel that is only a filter wheel is preferred
+  to one built into a camera. `DeviceManager::add_indi` and `add_indi_with_config` add one,
+  and `DeviceManager::connect` takes a `Discovered` of kind `indi`. INDI has no discovery, so
+  there is no discoverer. `examples/indi_info.rs` prints what a server has.
+- The INDI backend reports on the event bus what the server sends, without polling: slews
+  started, completed and failed, parked and unparked, tracking, exposures started and
+  completed, images ready, focuser moves completed, filters changed, and the server lost and
+  found again. A property that only repeats itself (a tracking mount's position) is no event.
+- `scopinator_indi::IndiClient::link_status`: the connection as it changes, with a count of
+  reconnections, so that an outage too short to see is still known.
+- Not there yet for INDI: switches, the `indi://` address in the command line program, and a
+  run of the whole backend's moves against the simulators.
 
 ### Fixed
 

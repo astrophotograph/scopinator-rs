@@ -350,3 +350,28 @@ async fn shutting_down_closes_the_socket_and_stops_reconnecting() {
         Err(IndiError::NotConnected)
     ));
 }
+
+#[tokio::test]
+async fn the_link_status_counts_every_time_the_server_is_found_again() {
+    let (fake, client) = scope().await;
+    let mut status = client.link_status();
+    let first = *status.borrow_and_update();
+    assert!(first.connected);
+    assert_eq!(first.connection, 1);
+
+    // However quickly it comes back, the count says it was away.
+    for expected in [2, 3] {
+        fake.drop_connections();
+        let back = tokio::time::timeout(
+            Duration::from_secs(5),
+            status.wait_for(|now| now.connected && now.connection == expected),
+        )
+        .await
+        .expect("it reconnects")
+        .map(|now| *now)
+        .unwrap();
+        assert_eq!(back.connection, expected);
+        assert!(client.is_connected());
+    }
+    client.shutdown().await;
+}

@@ -5,11 +5,14 @@
 //! sending the property again. The adapters here read from the client's
 //! live copy of the properties and send what they are asked to send.
 
+mod backend;
 mod camera;
+pub(crate) mod events;
 mod filter_wheel;
 mod focuser;
 mod mount;
 
+pub use backend::{IndiBackend, IndiConfig};
 pub use camera::IndiCamera;
 pub use filter_wheel::IndiFilterWheel;
 pub use focuser::IndiFocuser;

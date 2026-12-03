@@ -111,12 +111,23 @@ impl BlobListener {
     }
 }
 
+/// Whether the client has its server, and how many times it has found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkStatus {
+    pub connected: bool,
+    /// One for the first connection, one more for each reconnection. A
+    /// watcher that sees this change knows the server was away, however
+    /// briefly.
+    pub connection: u64,
+}
+
 /// A connection to an INDI server.
 pub struct IndiClient {
     addr: SocketAddr,
     store: Arc<Store>,
     outgoing: mpsc::Sender<String>,
     connected: Arc<AtomicBool>,
+    status: watch::Sender<LinkStatus>,
     messages: broadcast::Sender<IndiMessage>,
     blobs: broadcast::Sender<Arc<BlobArrival>>,
     blob_modes: BlobModes,
@@ -167,12 +178,18 @@ impl IndiClient {
         // Up before the first read or write, so that what the caller does
         // next finds the connection.
         connected.store(true, Ordering::Release);
+        let (status, _) = watch::channel(LinkStatus {
+            connected: true,
+            connection: 1,
+        });
         tokio::spawn(run(
             Link {
                 addr,
                 config,
                 store: Arc::clone(&store),
                 connected: Arc::clone(&connected),
+                status: status.clone(),
+                first_served: AtomicBool::new(false),
                 messages: messages.clone(),
                 blobs: blobs.clone(),
                 blob_modes: Arc::clone(&blob_modes),
@@ -186,6 +203,7 @@ impl IndiClient {
             store,
             outgoing,
             connected,
+            status,
             messages,
             blobs,
             blob_modes,
@@ -200,6 +218,13 @@ impl IndiClient {
 
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
+    }
+
+    /// The connection as it changes: lost, and found again. After a
+    /// reconnection the server defines its properties anew, and whatever
+    /// was known of them before is gone.
+    pub fn link_status(&self) -> watch::Receiver<LinkStatus> {
+        self.status.subscribe()
     }
 
     /// Close the connection and stop reconnecting.
@@ -472,9 +497,26 @@ struct Link {
     config: IndiClientConfig,
     store: Arc<Store>,
     connected: Arc<AtomicBool>,
+    status: watch::Sender<LinkStatus>,
+    /// The connection the client was made with has been taken up; every
+    /// one after it is a reconnection.
+    first_served: AtomicBool,
     messages: broadcast::Sender<IndiMessage>,
     blobs: broadcast::Sender<Arc<BlobArrival>>,
     blob_modes: BlobModes,
+}
+
+impl Link {
+    fn set_connected(&self, connected: bool) {
+        self.connected.store(connected, Ordering::Release);
+        let again = connected && self.first_served.swap(true, Ordering::AcqRel);
+        self.status.send_modify(|status| {
+            status.connected = connected;
+            if again {
+                status.connection += 1;
+            }
+        });
+    }
 }
 
 /// Take the bytes out of any BLOBs in `message` and hand them to whoever is
@@ -543,7 +585,7 @@ async fn run(
         while outgoing.try_recv().is_ok() {}
 
         let ended = serve(&link, socket, &mut outgoing, &mut shutdown).await;
-        link.connected.store(false, Ordering::Release);
+        link.set_connected(false);
         link.store.clear();
         match ended {
             Ended::Shutdown => return,
@@ -586,7 +628,7 @@ async fn serve(
             return Ended::Lost;
         }
     }
-    link.connected.store(true, Ordering::Release);
+    link.set_connected(true);
 
     let mut parser = StreamParser::new();
     let mut chunk = vec![0u8; 64 * 1024];
