@@ -424,4 +424,203 @@ mod tests {
         assert_eq!(take_failure(&done), None);
         assert_eq!(*lock(&done), Run::Done(()));
     }
+
+    /// Any order of events and questions, against the few rules the two
+    /// runs are meant to follow.
+    mod prop {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Tag {
+            Idle,
+            Running,
+            Done,
+            Failed,
+        }
+
+        fn tag<T>(run: &Mutex<Run<T>>) -> Tag {
+            match &*lock(run) {
+                Run::Idle => Tag::Idle,
+                Run::Running => Tag::Running,
+                Run::Done(_) => Tag::Done,
+                Run::Failed(_) => Tag::Failed,
+            }
+        }
+
+        #[derive(Debug, Clone, Copy)]
+        enum Position {
+            Missing,
+            InResult,
+            AtTop,
+        }
+
+        #[derive(Debug, Clone)]
+        enum Step {
+            AutoFocus(&'static str),
+            Solve(&'static str, Position),
+            /// An event that is about neither.
+            Other,
+            TakeAutoFocus,
+            TakeSolve,
+        }
+
+        const STATES: [&str; 8] = [
+            "start", "solving", "working", "complete", "fail", "cancel", "idle", "paused",
+        ];
+
+        fn step() -> impl Strategy<Value = Step> {
+            let state = proptest::sample::select(&STATES[..]);
+            let position = prop_oneof![
+                Just(Position::Missing),
+                Just(Position::InResult),
+                Just(Position::AtTop),
+            ];
+            prop_oneof![
+                3 => state.clone().prop_map(Step::AutoFocus),
+                6 => (state, position).prop_map(|(state, position)| Step::Solve(state, position)),
+                1 => Just(Step::Other),
+                1 => Just(Step::TakeAutoFocus),
+                2 => Just(Step::TakeSolve),
+            ]
+        }
+
+        /// Where a run goes on an event in `state`, by the rules alone.
+        fn after(before: Tag, state: &str, has_position: bool, is_solve: bool) -> Tag {
+            match state {
+                "start" | "working" => Tag::Running,
+                "solving" if is_solve => Tag::Running,
+                "complete" if has_position || !is_solve => Tag::Done,
+                // The second `complete` of a solve that already has its
+                // position; with none before it, the solve found nothing.
+                "complete" if before == Tag::Done => Tag::Done,
+                "complete" => Tag::Failed,
+                "fail" => Tag::Failed,
+                "cancel" => Tag::Idle,
+                _ => before,
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn the_runs_follow_their_rules_in_any_order_of_events(
+                steps in proptest::collection::vec(step(), 0..40),
+            ) {
+                let activity = Activity::default();
+                let (mut autofocus, mut solve) = (Tag::Idle, Tag::Idle);
+                for (index, step) in steps.iter().enumerate() {
+                    match step {
+                        Step::AutoFocus(state) => {
+                            activity.note(&event(json!({"Event": "AutoFocus",
+                                "Timestamp": "1.0", "state": state, "lapse_ms": 1})));
+                            autofocus = after(autofocus, state, false, false);
+                        }
+                        Step::Solve(state, position) => {
+                            let mut value = json!({"Event": "PlateSolve",
+                                "Timestamp": "1.0", "state": state});
+                            match position {
+                                Position::Missing => {}
+                                Position::InResult => {
+                                    value["result"] = json!({"ra_dec": [1.5, 20.0],
+                                        "fov": [1.2, 2.1]});
+                                }
+                                Position::AtTop => value["ra_dec"] = json!([1.5, 20.0]),
+                            }
+                            activity.note(&event(value));
+                            let has_position = !matches!(position, Position::Missing);
+                            solve = after(solve, state, has_position, true);
+                        }
+                        Step::Other => activity.note(&event(json!({"Event": "View",
+                            "Timestamp": "1.0", "state": "working", "lapse_ms": 0,
+                            "mode": "star"}))),
+                        Step::TakeAutoFocus => {
+                            let taken = take_failure(&activity.autofocus);
+                            prop_assert_eq!(taken.is_some(), autofocus == Tag::Failed);
+                            // Told once.
+                            prop_assert_eq!(take_failure(&activity.autofocus), None);
+                            if autofocus == Tag::Failed {
+                                autofocus = Tag::Idle;
+                            }
+                        }
+                        Step::TakeSolve => {
+                            let taken = take_failure(&activity.solve);
+                            prop_assert_eq!(taken.is_some(), solve == Tag::Failed);
+                            prop_assert_eq!(take_failure(&activity.solve), None);
+                            if solve == Tag::Failed {
+                                solve = Tag::Idle;
+                            }
+                        }
+                    }
+                    prop_assert_eq!(tag(&activity.autofocus), autofocus, "step {}", index);
+                    prop_assert_eq!(tag(&activity.solve), solve, "step {}", index);
+                }
+            }
+
+            /// Whatever the telescope puts in a `complete` event, a solution
+            /// that comes out of it is a place on the sky.
+            #[test]
+            fn a_solution_is_always_a_valid_position(
+                ra_hours in prop_oneof![any::<f64>(), -48.0f64..48.0],
+                dec in prop_oneof![any::<f64>(), -100.0f64..100.0],
+                in_result in any::<bool>(),
+            ) {
+                let pair = json!([ra_hours, dec]);
+                let value = if in_result {
+                    json!({"state": "complete", "result": {"ra_dec": pair}})
+                } else {
+                    json!({"state": "complete", "ra_dec": pair})
+                };
+                match solve_run(&value) {
+                    Some(Solve::Now(Run::Done(solution))) => {
+                        let ra = solution.center.ra.as_degrees();
+                        prop_assert!((0.0..360.0).contains(&ra), "ra {}", ra);
+                        prop_assert!((-90.0..=90.0).contains(&dec));
+                        prop_assert_eq!(solution.center.dec.as_degrees(), dec);
+                    }
+                    Some(Solve::CompleteWithoutPosition) => {
+                        // Only for what is not a position at all.
+                        prop_assert!(
+                            !ra_hours.is_finite() || !(-90.0..=90.0).contains(&dec),
+                            "refused ra {} h, dec {}", ra_hours, dec
+                        );
+                    }
+                    other => prop_assert!(false, "got {:?}", other),
+                }
+            }
+
+            #[test]
+            fn any_plate_solve_event_is_read_without_panicking(
+                state in proptest::option::of(prop_oneof![
+                    proptest::sample::select(&STATES[..]).prop_map(str::to_string),
+                    ".{0,8}",
+                ]),
+                ra_dec in proptest::option::of(junk()),
+                result in proptest::option::of(junk()),
+                code in proptest::option::of(junk()),
+            ) {
+                let mut value = json!({});
+                if let Some(state) = state { value["state"] = json!(state); }
+                if let Some(ra_dec) = ra_dec { value["ra_dec"] = ra_dec; }
+                if let Some(result) = result { value["result"] = json!({"ra_dec": result}); }
+                if let Some(code) = code { value["code"] = code.clone(); value["error"] = code; }
+                let _ = solve_run(&value);
+            }
+        }
+
+        /// JSON of the wrong shape as well as the right one.
+        fn junk() -> impl Strategy<Value = Value> {
+            let leaf = prop_oneof![
+                Just(Value::Null),
+                any::<bool>().prop_map(Value::from),
+                any::<f64>().prop_map(|number| json!(number)),
+                any::<i64>().prop_map(Value::from),
+                ".{0,6}".prop_map(Value::from),
+            ];
+            prop_oneof![
+                leaf.clone(),
+                proptest::collection::vec(leaf, 0..4).prop_map(Value::from),
+            ]
+        }
+    }
 }

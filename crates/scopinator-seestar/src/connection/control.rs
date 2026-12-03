@@ -345,7 +345,7 @@ async fn run_connected(
     let (reader_dead_tx, reader_dead_rx) = oneshot::channel::<()>();
 
     // Writer task
-    let writer_handle = {
+    let mut writer_handle = {
         let state = Arc::clone(&state);
         let shutdown = shutdown.clone();
 
@@ -375,10 +375,19 @@ async fn run_connected(
     // Heartbeat: framed by the connection's wire profile like any command.
     let hb_handle = tokio::spawn(heartbeat_task(write_tx, shutdown, Arc::clone(&state), mode));
 
-    // Wait for either task to finish
+    // Wait for either task to finish.
     tokio::select! {
-        _ = writer_handle => {},
-        _ = reader_handle => {},
+        _ = &mut writer_handle => {},
+        _ = reader_handle => {
+            // The caller flushes the pending requests next, and the writer
+            // must be gone by then: it can still pick a request off the
+            // queue and register it, and one registered after the flush is
+            // answered by nothing but its caller's timeout (the loom model
+            // in `registry.rs`). Stopped while writing, its request is
+            // already registered, and the flush answers it.
+            writer_handle.abort();
+            let _ = writer_handle.await;
+        }
     }
 
     hb_handle.abort();

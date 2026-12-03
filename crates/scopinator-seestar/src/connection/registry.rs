@@ -6,14 +6,25 @@
 //! via [`Registry::take`]. On disconnect the registry is [`Registry::drain`]ed
 //! so all pending senders can be notified of the failure.
 //!
-//! Concurrency is tested via `std::thread`-based stress tests in the
-//! `tests` module below. Exhaustive loom-based testing would require
-//! extracting this type to a tokio-free sub-crate, since `--cfg loom`
-//! propagates to tokio and disables `tokio::net`.
+//! Concurrency is tested twice: by `std::thread`-based stress tests in the
+//! `tests` module below, and in every interleaving by the loom model in
+//! `loom_model` (`just loom`). The model is built with `--cfg scopinator_loom`
+//! and not loom's usual `--cfg loom`, which tokio reads too and which takes
+//! `tokio::net` away. Under that cfg this type is made of loom's mutex and
+//! atomic, so only the `loom_model` tests can run in such a build.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(scopinator_loom)]
+use loom::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+#[cfg(not(scopinator_loom))]
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 /// Map of pending values keyed by an auto-allocated u64 ID.
 pub struct Registry<T> {
@@ -67,7 +78,7 @@ impl<T> Default for Registry<T> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(scopinator_loom)))]
 mod tests {
     use super::*;
     use proptest::prelude::*;
@@ -174,7 +185,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(scopinator_loom)))]
 mod stress_tests {
     use super::*;
     use std::sync::Arc;
@@ -307,5 +318,162 @@ mod stress_tests {
             assert_eq!(registry.take(id), Some(value));
         }
         assert!(registry.is_empty());
+    }
+}
+
+/// The life of a request on the control connection, in every interleaving
+/// of the tasks that touch it.
+///
+/// The registry is the real one. The tasks are models of those in
+/// `control.rs`, reduced to what they do to the registry: the writer
+/// registers a request as it sends it, the reader takes the request a reply
+/// names, and the control loop drains whatever is left once the connection
+/// has ended and answers it with `Disconnected`.
+#[cfg(all(test, scopinator_loom))]
+mod loom_model {
+    use loom::sync::Arc;
+    use loom::sync::atomic::{AtomicUsize, Ordering};
+    use loom::thread;
+
+    use super::Registry;
+
+    /// The caller's end of a request: how often it was answered.
+    struct Caller(AtomicUsize);
+
+    impl Caller {
+        fn new() -> Arc<Self> {
+            Arc::new(Self(AtomicUsize::new(0)))
+        }
+
+        fn answers(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    /// What the registry holds for a request. Answering uses it up, as
+    /// sending on a oneshot channel does.
+    struct Pending(Arc<Caller>);
+
+    impl Pending {
+        fn answer(self) {
+            self.0.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    const FIRST_ID: u64 = 10_000;
+
+    /// The reader, given a reply to request `id`.
+    fn reader(registry: &Registry<Pending>, id: u64) {
+        if let Some(pending) = registry.take(id) {
+            pending.answer();
+        }
+    }
+
+    /// The control loop's flush after a connection has ended.
+    fn flush(registry: &Registry<Pending>) {
+        for pending in registry.drain() {
+            pending.answer();
+        }
+    }
+
+    #[test]
+    fn a_reply_racing_a_disconnect_answers_the_request_exactly_once() {
+        loom::model(|| {
+            let registry = Arc::new(Registry::with_start(FIRST_ID));
+            let caller = Caller::new();
+            let id = registry.register(Pending(Arc::clone(&caller)));
+
+            let reading = {
+                let registry = Arc::clone(&registry);
+                thread::spawn(move || reader(&registry, id))
+            };
+            // A write that failed takes the request back as well.
+            let writing = {
+                let registry = Arc::clone(&registry);
+                thread::spawn(move || reader(&registry, id))
+            };
+            flush(&registry);
+            reading.join().unwrap();
+            writing.join().unwrap();
+
+            assert_eq!(caller.answers(), 1);
+            assert!(registry.is_empty());
+        });
+    }
+
+    #[test]
+    fn requests_registered_at_once_get_different_ids_and_their_own_answers() {
+        loom::model(|| {
+            let registry = Arc::new(Registry::with_start(FIRST_ID));
+            let callers = [Caller::new(), Caller::new()];
+            let writers: Vec<_> = callers
+                .iter()
+                .map(|caller| {
+                    let registry = Arc::clone(&registry);
+                    let caller = Arc::clone(caller);
+                    thread::spawn(move || registry.register(Pending(caller)))
+                })
+                .collect();
+            let ids: Vec<u64> = writers
+                .into_iter()
+                .map(|writer| writer.join().unwrap())
+                .collect();
+            assert_ne!(ids[0], ids[1]);
+            assert_eq!(registry.len(), 2);
+
+            // A reply to one is not an answer to the other.
+            reader(&registry, ids[0]);
+            assert_eq!(registry.len(), 1);
+            flush(&registry);
+            assert_eq!(callers[0].answers(), 1);
+            assert_eq!(callers[1].answers(), 1);
+        });
+    }
+
+    /// One connection ending while the writer still has a request to send
+    /// and a reply to it may still arrive. `writer_first` is whether the
+    /// control loop waits for the writer to be gone before it flushes.
+    fn a_connection_ends(writer_first: bool) {
+        let registry = Arc::new(Registry::with_start(FIRST_ID));
+        let caller = Caller::new();
+
+        let writing = {
+            let registry = Arc::clone(&registry);
+            let caller = Arc::clone(&caller);
+            thread::spawn(move || {
+                registry.register(Pending(caller));
+            })
+        };
+        let reading = {
+            let registry = Arc::clone(&registry);
+            thread::spawn(move || reader(&registry, FIRST_ID))
+        };
+
+        if writer_first {
+            writing.join().unwrap();
+            flush(&registry);
+        } else {
+            flush(&registry);
+            writing.join().unwrap();
+        }
+        reading.join().unwrap();
+
+        // Nobody is left waiting for an answer that cannot come.
+        assert_eq!(caller.answers(), 1);
+        assert!(registry.is_empty());
+    }
+
+    #[test]
+    fn a_flush_after_the_writer_has_ended_leaves_no_request_unanswered() {
+        loom::model(|| a_connection_ends(true));
+    }
+
+    /// Why `run_connected` ends the writer before it returns: flushing while
+    /// the writer may still register leaves a request that only its caller's
+    /// timeout ends.
+    #[test]
+    #[should_panic]
+    fn a_flush_while_the_writer_still_runs_can_leave_a_request_unanswered() {
+        loom::model(|| a_connection_ends(false));
     }
 }

@@ -602,7 +602,7 @@ async fn serve(
                         Ok(mut message) => {
                             deliver_blobs(link, &mut message);
                             if !link.store.apply(&message) {
-                                debug!("an update for a property that was never defined");
+                                debug!("an update that fits no defined property");
                             }
                             // Nobody listening is not an error.
                             let _ = link.messages.send(message);

@@ -5,9 +5,7 @@ use std::sync::Mutex;
 
 use tokio::sync::watch;
 
-use crate::protocol::message::{
-    IndiMessage, MemberValue, PropertyDefinition, PropertyUpdate, VectorKind,
-};
+use crate::protocol::message::{IndiMessage, MemberValue, PropertyDefinition, PropertyUpdate};
 use crate::protocol::property::{PropertyState, SwitchState};
 
 /// A property as the client knows it now: its definition, with the values,
@@ -130,8 +128,9 @@ impl Store {
         self.touch();
     }
 
-    /// Take a message in. Returns false for an update to a property that
-    /// was never defined, which changes nothing.
+    /// Take a message in. Returns false for an update that changes nothing
+    /// because it fits no property: one that was never defined, or one
+    /// defined as another kind of vector.
     pub(crate) fn apply(&self, message: &IndiMessage) -> bool {
         let applied = match message {
             IndiMessage::Define(definition) => {
@@ -166,6 +165,11 @@ impl Store {
         else {
             return false;
         };
+        // A vector of another kind is not this property: taking its values
+        // would put, say, a number where a switch was defined.
+        if property.kind != update.kind {
+            return false;
+        }
         if let Some(state) = update.state {
             property.state = state;
         }
@@ -187,8 +191,6 @@ impl Store {
                 member.value = value.clone();
             }
         }
-        // Keep the kind the property was defined with.
-        debug_assert!(property.kind == update.kind || property.kind == VectorKind::Blob);
         true
     }
 }
@@ -268,5 +270,282 @@ mod tests {
         assert_eq!(store.devices(), ["Camera"]);
         store.clear();
         assert!(store.devices().is_empty());
+    }
+
+    /// Any order of messages, against a plain map that follows the rules
+    /// of the protocol.
+    mod prop {
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::protocol::message::{Blob, MemberDefinition, Permission, VectorKind};
+
+        const KINDS: [VectorKind; 5] = [
+            VectorKind::Number,
+            VectorKind::Switch,
+            VectorKind::Text,
+            VectorKind::Light,
+            VectorKind::Blob,
+        ];
+        const STATES: [PropertyState; 4] = [
+            PropertyState::Idle,
+            PropertyState::Ok,
+            PropertyState::Busy,
+            PropertyState::Alert,
+        ];
+
+        fn device() -> impl Strategy<Value = String> {
+            proptest::sample::select(&["Scope", "Camera"][..]).prop_map(str::to_string)
+        }
+
+        fn property() -> impl Strategy<Value = String> {
+            proptest::sample::select(&["P", "Q", "R"][..]).prop_map(str::to_string)
+        }
+
+        fn member() -> impl Strategy<Value = String> {
+            proptest::sample::select(&["x", "y", "z", "w"][..]).prop_map(str::to_string)
+        }
+
+        fn state() -> impl Strategy<Value = PropertyState> {
+            proptest::sample::select(&STATES[..])
+        }
+
+        fn note() -> impl Strategy<Value = Option<String>> {
+            proptest::option::of("[a-c]{1,2}")
+        }
+
+        /// A value of the kind a vector of `kind` carries in an update.
+        fn value(kind: VectorKind) -> BoxedStrategy<MemberValue> {
+            match kind {
+                VectorKind::Number => (-5i32..5)
+                    .prop_map(|n| MemberValue::Number(f64::from(n)))
+                    .boxed(),
+                VectorKind::Switch => any::<bool>()
+                    .prop_map(|on| {
+                        MemberValue::Switch(if on {
+                            SwitchState::On
+                        } else {
+                            SwitchState::Off
+                        })
+                    })
+                    .boxed(),
+                VectorKind::Text => "[a-c]{0,2}".prop_map(MemberValue::Text).boxed(),
+                VectorKind::Light => state().prop_map(MemberValue::Light).boxed(),
+                VectorKind::Blob => proptest::collection::vec(any::<u8>(), 0..3)
+                    .prop_map(|data| {
+                        MemberValue::Blob(Blob {
+                            format: ".fits".into(),
+                            data,
+                        })
+                    })
+                    .boxed(),
+            }
+        }
+
+        fn fits(kind: VectorKind, value: &MemberValue) -> bool {
+            matches!(
+                (kind, value),
+                (VectorKind::Number, MemberValue::Number(_))
+                    | (VectorKind::Switch, MemberValue::Switch(_))
+                    | (VectorKind::Text, MemberValue::Text(_))
+                    | (VectorKind::Light, MemberValue::Light(_))
+                    | (VectorKind::Blob, MemberValue::Blob(_) | MemberValue::NoBlob)
+            )
+        }
+
+        fn definition() -> impl Strategy<Value = PropertyDefinition> {
+            proptest::sample::select(&KINDS[..]).prop_flat_map(|kind| {
+                let members = proptest::collection::btree_map(member(), value(kind), 0..4);
+                (device(), property(), state(), note(), note(), members).prop_map(
+                    move |(device, name, state, timestamp, message, members)| PropertyDefinition {
+                        kind,
+                        device,
+                        name,
+                        label: None,
+                        group: None,
+                        state,
+                        permission: Permission::ReadWrite,
+                        rule: None,
+                        timeout: None,
+                        timestamp,
+                        message,
+                        members: members
+                            .into_iter()
+                            .map(|(name, value)| MemberDefinition {
+                                name,
+                                label: None,
+                                // A BLOB is defined without a value.
+                                value: if kind == VectorKind::Blob {
+                                    MemberValue::NoBlob
+                                } else {
+                                    value
+                                },
+                                limits: None,
+                            })
+                            .collect(),
+                    },
+                )
+            })
+        }
+
+        /// An update of any kind for any property: it may be for one that
+        /// is not defined, of another kind than it was defined with, name
+        /// members it does not have, or name one twice.
+        fn update() -> impl Strategy<Value = PropertyUpdate> {
+            proptest::sample::select(&KINDS[..]).prop_flat_map(|kind| {
+                let members = proptest::collection::vec((member(), value(kind)), 0..5);
+                (
+                    device(),
+                    property(),
+                    proptest::option::of(state()),
+                    proptest::option::of(0u8..3),
+                    note(),
+                    note(),
+                    members,
+                )
+                    .prop_map(
+                        move |(device, name, state, timeout, timestamp, message, members)| {
+                            PropertyUpdate {
+                                kind,
+                                device,
+                                name,
+                                state,
+                                timeout: timeout.map(f64::from),
+                                timestamp,
+                                message,
+                                members,
+                            }
+                        },
+                    )
+            })
+        }
+
+        #[derive(Debug, Clone)]
+        enum Step {
+            Message(IndiMessage),
+            /// The connection was lost.
+            Clear,
+        }
+
+        fn step() -> impl Strategy<Value = Step> {
+            prop_oneof![
+                5 => definition().prop_map(|d| Step::Message(IndiMessage::Define(d))),
+                8 => update().prop_map(|u| Step::Message(IndiMessage::Update(u))),
+                2 => (device(), proptest::option::weighted(0.7, property()))
+                    .prop_map(|(device, name)| Step::Message(IndiMessage::Delete { device, name })),
+                1 => Just(Step::Message(IndiMessage::Message {
+                    device: None,
+                    timestamp: None,
+                    text: "hello".into(),
+                })),
+                1 => Just(Step::Clear),
+            ]
+        }
+
+        type Model = BTreeMap<(String, String), PropertyDefinition>;
+
+        /// What the protocol says `message` does to `model`. True if it
+        /// changed anything a reader could be waiting for.
+        fn follow(model: &mut Model, step: &Step) -> bool {
+            let message = match step {
+                Step::Clear => {
+                    model.clear();
+                    return true;
+                }
+                Step::Message(message) => message,
+            };
+            match message {
+                IndiMessage::Define(definition) => {
+                    let key = (definition.device.clone(), definition.name.clone());
+                    model.insert(key, definition.clone());
+                    true
+                }
+                IndiMessage::Update(update) => {
+                    let key = (update.device.clone(), update.name.clone());
+                    let Some(property) = model.get_mut(&key) else {
+                        return false;
+                    };
+                    // A vector of another kind is not this property.
+                    if property.kind != update.kind {
+                        return false;
+                    }
+                    property.state = update.state.unwrap_or(property.state);
+                    property.timeout = update.timeout.or(property.timeout);
+                    property.timestamp = update.timestamp.clone().or(property.timestamp.take());
+                    property.message = update.message.clone().or(property.message.take());
+                    for member in &mut property.members {
+                        // Named twice: the later one stands.
+                        if let Some((_, value)) = update
+                            .members
+                            .iter()
+                            .rev()
+                            .find(|(name, _)| name == &member.name)
+                        {
+                            member.value = value.clone();
+                        }
+                    }
+                    true
+                }
+                IndiMessage::Delete { device, name } => {
+                    match name {
+                        Some(name) => {
+                            model.remove(&(device.clone(), name.clone()));
+                        }
+                        None => model.retain(|(owner, _), _| owner != device),
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn the_store_is_what_the_messages_say(
+                steps in proptest::collection::vec(step(), 0..40),
+            ) {
+                let store = Store::default();
+                let mut model = Model::new();
+                let changes = store.watch();
+                for (index, step) in steps.iter().enumerate() {
+                    let before = *changes.borrow();
+                    let changed = follow(&mut model, step);
+                    match step {
+                        Step::Clear => store.clear(),
+                        Step::Message(message) => {
+                            let applied = store.apply(message);
+                            let refused = matches!(message, IndiMessage::Update(_)) && !changed;
+                            prop_assert_eq!(applied, !refused, "step {}", index);
+                        }
+                    }
+                    // Waiters are woken for a change, and only for one.
+                    prop_assert_eq!(*changes.borrow() != before, changed, "step {}", index);
+
+                    prop_assert_eq!(&*store.lock(), &model, "step {}", index);
+                    for ((device, name), property) in &model {
+                        prop_assert_eq!(store.get(device, name), Some(property.clone()));
+                        // No value of another kind gets into a property.
+                        for member in &property.members {
+                            prop_assert!(
+                                fits(property.kind, &member.value),
+                                "step {}: {:?} in a {:?} vector", index, member.value, property.kind
+                            );
+                        }
+                    }
+                    let mut devices: Vec<String> =
+                        model.keys().map(|(device, _)| device.clone()).collect();
+                    devices.dedup();
+                    prop_assert_eq!(store.devices(), devices.clone());
+                    for device in ["Scope", "Camera"] {
+                        let of_device: Vec<PropertyDefinition> = model
+                            .iter()
+                            .filter(|((owner, _), _)| owner == device)
+                            .map(|(_, property)| property.clone())
+                            .collect();
+                        prop_assert_eq!(store.of_device(device), of_device);
+                    }
+                }
+            }
+        }
     }
 }

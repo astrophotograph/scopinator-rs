@@ -743,4 +743,174 @@ mod tests {
         tracker.failed("aborted", Some(253));
         assert!(tracker.take_failure().is_some());
     }
+
+    /// Any order of what can happen to a goto, against what the tracker
+    /// promises about the failures it hands out.
+    mod prop {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        #[derive(Debug, Clone)]
+        enum Step {
+            Accepted,
+            Running,
+            /// The telescope reports a failure with this code.
+            Failed(Option<i32>),
+            Finished,
+            Clear,
+            TakeFailure,
+            /// Seconds go by.
+            Wait(u64),
+        }
+
+        fn step() -> impl Strategy<Value = Step> {
+            prop_oneof![
+                3 => Just(Step::Accepted),
+                3 => Just(Step::Running),
+                4 => prop_oneof![Just(None), Just(Some(251)), Just(Some(GOTO_ABORTED))]
+                    .prop_map(Step::Failed),
+                3 => Just(Step::Finished),
+                1 => Just(Step::Clear),
+                4 => Just(Step::TakeFailure),
+                3 => (0u64..14).prop_map(Step::Wait),
+            ]
+        }
+
+        /// A long time: nothing is "recent" any more.
+        const AGES: Duration = Duration::from_secs(3600);
+
+        async fn check(steps: Vec<Step>) -> Result<(), TestCaseError> {
+            let tracker = GotoTracker::default();
+            // Each failure is reported under the number of its step.
+            let mut never_to_be_told: Vec<String> = Vec::new();
+            let mut told: Vec<String> = Vec::new();
+            let mut last_accepted: Option<usize> = None;
+            // A failure that the very next question must be answered with.
+            let mut due: Option<String> = None;
+            let mut told_at: Option<tokio::time::Instant> = None;
+
+            for (index, step) in steps.iter().enumerate() {
+                let was_due = due.take();
+                match step {
+                    Step::Accepted => {
+                        tracker.accepted();
+                        last_accepted = Some(index);
+                        told_at = None;
+                        prop_assert!(tracker.is_pending());
+                        prop_assert!(!tracker.last_failed());
+                        prop_assert!(!tracker.just_failed());
+                        prop_assert!(tracker.awaiting_start(AGES));
+                    }
+                    Step::Running => {
+                        tracker.running();
+                        prop_assert!(!tracker.awaiting_start(AGES));
+                    }
+                    Step::Failed(code) => {
+                        let pending = tracker.is_pending();
+                        let seen_running = pending && !tracker.awaiting_start(AGES);
+                        let reason = index.to_string();
+                        let aborted = *code == Some(GOTO_ABORTED);
+                        tracker.failed(&reason, *code);
+                        // The end of the goto before this one, or the stop
+                        // that ended this one.
+                        if aborted && !seen_running {
+                            never_to_be_told.push(reason);
+                        } else if pending {
+                            due = Some(reason);
+                        }
+                        prop_assert_eq!(tracker.is_pending(), pending);
+                    }
+                    Step::Finished => {
+                        tracker.finished();
+                        prop_assert!(!tracker.is_pending());
+                    }
+                    Step::Clear => {
+                        tracker.clear();
+                        prop_assert!(!tracker.is_pending());
+                    }
+                    Step::TakeFailure => {
+                        let taken = tracker.take_failure();
+                        if let Some(reason) = was_due {
+                            let wanted = format!("AutoGoto: {reason}");
+                            prop_assert!(
+                                taken
+                                    .as_deref()
+                                    .is_some_and(|told| told.starts_with(&wanted)),
+                                "step {}: wanted {:?}, got {:?}",
+                                index,
+                                wanted,
+                                taken
+                            );
+                        }
+                        if let Some(failure) = taken {
+                            let step_of: usize = failure
+                                .trim_start_matches("AutoGoto: ")
+                                .split(' ')
+                                .next()
+                                .unwrap()
+                                .parse()
+                                .unwrap();
+                            prop_assert!(
+                                !told.contains(&failure),
+                                "step {}: {:?} told twice",
+                                index,
+                                failure
+                            );
+                            prop_assert!(
+                                !never_to_be_told.contains(&step_of.to_string()),
+                                "step {}: {:?} is not a failure of this goto",
+                                index,
+                                failure
+                            );
+                            // Never the failure of a goto before this one.
+                            prop_assert!(
+                                last_accepted.is_some_and(|accepted| step_of > accepted),
+                                "step {}: {:?} is from before the goto",
+                                index,
+                                failure
+                            );
+                            told.push(failure);
+                            // The goto is over, and it failed.
+                            prop_assert!(!tracker.is_pending());
+                            prop_assert!(tracker.last_failed());
+                            prop_assert!(tracker.just_failed());
+                            prop_assert_eq!(tracker.take_failure(), None);
+                            told_at = Some(tokio::time::Instant::now());
+                        }
+                    }
+                    Step::Wait(seconds) => {
+                        tokio::time::advance(Duration::from_secs(*seconds)).await;
+                    }
+                }
+                // Whatever happened, "just failed" means: told of a failure
+                // within the window, and no goto on the way since.
+                let recent = told_at.is_some_and(|at| at.elapsed() < LATE_FAILURE);
+                prop_assert_eq!(
+                    tracker.just_failed(),
+                    recent && !tracker.is_pending(),
+                    "step {}",
+                    index
+                );
+                if tracker.last_failed() {
+                    prop_assert!(last_accepted.is_some(), "step {}", index);
+                }
+            }
+            Ok(())
+        }
+
+        proptest! {
+            #[test]
+            fn failures_are_told_once_and_only_of_the_goto_they_belong_to(
+                steps in proptest::collection::vec(step(), 0..40),
+            ) {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .start_paused(true)
+                    .build()
+                    .unwrap()
+                    .block_on(check(steps))?;
+            }
+        }
+    }
 }

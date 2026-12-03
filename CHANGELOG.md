@@ -32,6 +32,20 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 
 - `scopinator_indi::protocol::xml::serialize_command` escapes names and values, so a device
   name or text value with `"`, `<` or `&` in it no longer produces broken XML.
+- `scopinator-indi`: an update for a property that was defined as another kind of vector (a
+  `setNumberVector` for a switch, say) is ignored. It used to put its values into the property,
+  and stopped a debug build. Found by a property test of the store against a model.
+- `scopinator-seestar`: when the control connection is lost, the task that writes to it is
+  stopped before the requests still waiting are answered with `Disconnected`. It could pick up
+  one more command after that, which then waited out its whole response timeout. Found by
+  reading the code for a loom model, which now shows it (`just loom`).
+
+### Tests
+
+- Property tests of the Seestar backend's autofocus, plate solve and goto bookkeeping against
+  any order of events, and of the INDI property store against a model of the protocol.
+- `just loom` checks every interleaving of a request being sent, answered and flushed on the
+  Seestar control connection. It is not part of `just ci`.
 
 ## [0.8.4] - 2026-11-27
 
