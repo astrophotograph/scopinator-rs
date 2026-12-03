@@ -29,4 +29,10 @@ tracing.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# For the fake INDI server shared with scopinator-indi's tests.
+quick-xml.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[[example]]
+name = "indi_mount_check"
+required-features = ["indi"]

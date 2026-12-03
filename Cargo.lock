@@ -1525,6 +1525,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "proptest",
+ "quick-xml",
  "scopinator-alpaca",
  "scopinator-indi",
  "scopinator-seestar",

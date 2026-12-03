@@ -23,10 +23,18 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 - BLOBs: `IndiClient::enable_blobs`, `blob_listener` and `next_blob` deliver a camera's frames
   without keeping them, and `scopinator_indi::fits::decode` reads the FITS file a camera sends
   (8 or 16 bits, one plane or three) into pixels.
-- None of this has a backend on top of it yet. It has been run against `indiserver` 1.9.9 with
-  the telescope, CCD, focuser and filter wheel simulators (`examples/indi_check.rs`), and two
-  captures of what that server sends are test fixtures. `examples/indi_dump.rs` lists what is
-  in such a capture.
+- The client has been run against `indiserver` 1.9.9 with the telescope, CCD, focuser and
+  filter wheel simulators (`examples/indi_check.rs`), and two captures of what that server
+  sends are test fixtures. `examples/indi_dump.rs` lists what is in such a capture.
+- `scopinator::backend::indi::IndiMount` (feature `indi`): an INDI telescope as a neutral
+  `Mount`. Slew (tracking afterwards), sync, abort, park and unpark, tracking and its rate,
+  moving an axis by hand, guide pulses, side of pier, site and clock. Targets are converted to
+  the equinox of date, which is what INDI's `EQUATORIAL_EOD_COORD` is in. What the mount can
+  do follows from the properties its driver has defined. A failed slew is reported once by
+  `is_slewing`, and coordinates the driver refuses are an error from the slew itself.
+  Checked against `indi_simulator_telescope` with `examples/indi_mount_check.rs`. There is no
+  `IndiBackend` yet: the mount is made from an `IndiDevice` by hand, and the camera, focuser
+  and filter wheel are still to come.
 
 ### Fixed
 
