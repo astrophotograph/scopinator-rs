@@ -558,6 +558,13 @@ observed by its authors on one S50 Pro on 2026-12-01, and what this client does 
 - The client does this by itself (`scopinator_seestar::rpc1`, `SeestarClient::is_encrypted`),
   and its records agree byte for byte with the known answer of the spec's reference
   implementation. Against a real telescope on 10.03 it is untested.
+- Firmware 9.75 already hands out the key envelope, and uses it for one thing: the access
+  point's password in `get_device_state` is a protected string (`enc1:`), bound to the method,
+  the member and the network's name. `SeestarClient::access_point` opens it. Tried on the S30
+  on 9.75, 2026-12-03 (`probe_access_point` example): the `ap` section had `is_5g`, `passwd`
+  and `ssid`, `passwd` was an `enc1:` string of 85 characters, and it opened to 8 characters.
+  The same connection's control messages were not encrypted. Without a key this firmware
+  does not let a client connect at all, so what it sends an unverified client was not seen.
 - This is not strong protection and should not be taken for it: the key is the same in every
   copy of the official app, a recorded handshake can be opened by anyone who has it, and the
   telescope does not prove who it is.

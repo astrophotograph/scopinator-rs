@@ -44,6 +44,27 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "indi_parse"
+path = "fuzz_targets/indi_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fits_decode"
+path = "fuzz_targets/fits_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc1_open"
+path = "fuzz_targets/rpc1_open.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1
 

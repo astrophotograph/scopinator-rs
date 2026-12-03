@@ -397,7 +397,32 @@ pub(crate) mod tests {
                       ("NAXIS2", &h), ("NAXIS3", &planes), ("BZERO", &bzero)],
                     &vec![7u8; len],
                 );
-                let _ = decode(&file);
+                // An image, if there is one, holds exactly what its size says.
+                if let Ok(image) = decode(&file) {
+                    let samples = image.width as usize * image.height as usize * usize::from(image.planes);
+                    prop_assert_eq!(image.pixels.len(), samples * usize::from(image.bits_per_pixel / 8));
+                }
+            }
+
+            #[test]
+            fn a_small_image_of_any_shape_holds_what_its_size_says(
+                sixteen in any::<bool>(), w in 0u32..9, h in 0u32..9, planes in 1u32..4, len in 0usize..600,
+            ) {
+                let (bitpix, bzero) = if sixteen { ("16", "32768") } else { ("8", "0") };
+                let naxis = if planes == 1 { "2" } else { "3" };
+                let (w_text, h_text, planes_text) = (w.to_string(), h.to_string(), planes.to_string());
+                let mut cards = vec![("SIMPLE", "T"), ("BITPIX", bitpix), ("NAXIS", naxis),
+                    ("NAXIS1", w_text.as_str()), ("NAXIS2", h_text.as_str())];
+                if planes > 1 {
+                    cards.push(("NAXIS3", planes_text.as_str()));
+                }
+                cards.push(("BZERO", bzero));
+                let file = fits(&cards, &vec![7u8; len]);
+                if let Ok(image) = decode(&file) {
+                    let samples = image.width as usize * image.height as usize * usize::from(image.planes);
+                    prop_assert_eq!(image.pixels.len(), samples * usize::from(image.bits_per_pixel / 8));
+                    prop_assert_eq!((image.width, image.height), (w, h));
+                }
             }
 
             #[test]

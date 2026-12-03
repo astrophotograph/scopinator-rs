@@ -99,6 +99,9 @@ jobs:
           - json_rpc_classify
           - discovery_parse
           - event_parse
+          - indi_parse
+          - fits_decode
+          - rpc1_open
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

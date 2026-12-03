@@ -5,6 +5,53 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-03
+
+### Added
+
+- `SeestarClient::access_point`: the name and password of the telescope's own Wi-Fi network.
+  Firmware 9.75 and later give the password as a protected string (`enc1`), which the client
+  now opens with the session of the handshake's key envelope; older firmware gives it as it
+  is. `scopinator_seestar::rpc1::Fields` and `FieldContext` are the codec. Reading only: there
+  is still no call that changes the telescope's network. Read on a Seestar S30 on firmware 9.75 (`probe_access_point` example).
+- `sequencer::Sequence::finished_at`: when a sequence ended, however it ended.
+- Fuzz targets for the INDI stream parser, the FITS reader and the `rpc1` record opener, run
+  nightly with the others.
+
+### Changed
+
+- `scopinator_seestar::auth::Negotiated` is now `#[non_exhaustive]`, and has a new field,
+  `encrypt_messages`. Its `session` is now present whenever the telescope's key envelope
+  could be opened (firmware 9.75 too), not only when messages are to be encrypted; test
+  `encrypt_messages` for that.
+- On firmware 9.75 the client now opens the key envelope it used to ignore. An envelope that
+  does not open is not an error there.
+
+### Fixed
+
+- Sequencer: a sequence paused while its last command ran never completed. Its task ended
+  without finishing it, and resuming left it "running" for good. It now waits to be resumed
+  and then completes.
+- Sequencer: a command failing at the moment a sequence was stopped could turn "cancelled"
+  into "failed". What a sequence ended as now stays.
+- Sequencer: `completed_at` was only ever set by `stop`. It still is (it is a public field
+  the running task cannot reach); `finished_at()` is set for every ending.
+- `scopinator-indi`: the parser's limit on the size of one element was applied only to an
+  element that arrived in pieces, so one that came whole in a single read passed however
+  large. It now applies either way. Not reachable in practice (the client reads 64 KiB at a
+  time against a 64 MiB limit), but the limit now means what it says.
+
+### Documentation
+
+- `SeestarClient::view_plan_state` says what the spec has since learned about plans: the view
+  state is not the plan's and reads `cancel` at every hand-off between targets.
+
+### Tests
+
+- Property tests of the sequencer's start, pause, resume and stop in any order, of the
+  backends' conversion helpers (Alpaca axis rates, INDI slew rates, longitudes, image planes
+  and mosaics), and that an INDI stream gives the same messages wherever it is cut.
+
 ## [0.9.0] - 2026-12-03
 
 An INDI backend, and support for the encrypted control connection of Seestar firmware 10.03.
@@ -633,7 +680,8 @@ Command and event modelling checked against captured sessions from a Seestar S30
 - RSA interop-key authentication for Seestar firmware 7.18 and later ([#1](https://github.com/astrophotograph/scopinator-rs/pull/1)).
 - More settings ([#2](https://github.com/astrophotograph/scopinator-rs/pull/2)).
 
-[Unreleased]: https://github.com/astrophotograph/scopinator-rs/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/astrophotograph/scopinator-rs/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/astrophotograph/scopinator-rs/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.2...v0.8.3

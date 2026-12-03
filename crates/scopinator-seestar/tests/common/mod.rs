@@ -244,6 +244,9 @@ struct Shared {
     /// `verify_client` hands out a key envelope and arms the connection
     /// (see `encrypt_messages`).
     rpc1: Mutex<Option<EnvelopeMaker>>,
+    /// The `msg_fmt` the key envelope names; `None` leaves the member out,
+    /// as firmware 9.75 does. Only `rpc1` arms the connection.
+    msg_fmt: Mutex<Option<String>>,
 }
 
 /// Makes the session of one connection from the challenge the client signed:
@@ -396,6 +399,7 @@ impl FakeSeestar {
             active_control: AtomicIsize::new(0),
             actions,
             rpc1: Mutex::new(None),
+            msg_fmt: Mutex::new(Some("rpc1".to_string())),
         });
 
         // Control accept loop. The handle is kept so tests can abort it (see
@@ -508,6 +512,15 @@ impl FakeSeestar {
         );
         self.respond_ok("verify_client", json!(0));
         *self.shared.rpc1.lock().unwrap() = Some(maker);
+        self
+    }
+
+    /// Behave like firmware 9.75: hand out a key envelope made by `maker`
+    /// with no `msg_fmt`, and go on in plain text. The envelope's session
+    /// is then only for protected strings such as the Wi-Fi password.
+    pub fn hand_out_key_envelope(&self, maker: EnvelopeMaker) -> &Self {
+        self.encrypt_messages(maker);
+        *self.shared.msg_fmt.lock().unwrap() = None;
         self
     }
 
@@ -814,11 +827,17 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
                                 .and_then(Value::as_str)
                                 .unwrap_or("");
                             let (data, device) = maker(challenge);
+                            let msg_fmt = shared.msg_fmt.lock().unwrap().clone();
                             response["result"] = json!({"key_envelope": {
                                 "version": 1, "wrap": "RSA-OAEP-SHA256", "kdf": "HKDF-SHA256",
-                                "cipher": "AES-128-GCM", "msg_fmt": "rpc1", "data": data,
+                                "cipher": "AES-128-GCM", "data": data,
                             }});
-                            arming = Some(device.split());
+                            if let Some(format) = &msg_fmt {
+                                response["result"]["key_envelope"]["msg_fmt"] = json!(format);
+                            }
+                            if msg_fmt.as_deref() == Some("rpc1") {
+                                arming = Some(device.split());
+                            }
                         }
                         // A reply takes the form of its request.
                         let out = match (&mut session, protected) {

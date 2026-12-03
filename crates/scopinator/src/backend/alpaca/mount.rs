@@ -549,4 +549,55 @@ mod tests {
         assert_eq!(rate_for(0.5, &[]), None);
         assert_eq!(rate_for(0.0, &[]), None);
     }
+
+    mod prop {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// Up to three ranges of rates as a mount might offer them, each
+        /// with its ends in order.
+        fn ranges() -> impl Strategy<Value = Vec<(f64, f64)>> {
+            proptest::collection::vec((0.0f64..20.0, 0.01f64..20.0), 1..4).prop_map(|pairs| {
+                pairs
+                    .into_iter()
+                    .map(|(a, b)| (a.min(a + b - 0.01).min(b), a.max(b)))
+                    .collect()
+            })
+        }
+
+        proptest! {
+            #[test]
+            fn a_rate_is_one_the_mount_offers_in_the_direction_asked(
+                speed in -1.0f64..=1.0,
+                ranges in ranges(),
+            ) {
+                let rate = rate_for(speed, &ranges).expect("there are rates");
+                if speed == 0.0 {
+                    prop_assert_eq!(rate, 0.0);
+                } else {
+                    // Inside one of the ranges, ends included.
+                    prop_assert!(
+                        ranges.iter().any(|(low, high)| (*low..=*high).contains(&rate.abs())),
+                        "{} is in none of {:?}", rate, ranges
+                    );
+                    // The way it was asked, unless the slowest rate is zero.
+                    prop_assert!(rate == 0.0 || rate.signum() == speed.signum());
+                    // And the same magnitude the other way.
+                    prop_assert_eq!(rate_for(-speed, &ranges), Some(-rate));
+                }
+            }
+
+            #[test]
+            fn a_faster_speed_is_never_a_slower_rate(
+                slow in 0.0f64..=1.0,
+                more in 0.0f64..=1.0,
+                ranges in ranges(),
+            ) {
+                let fast = (slow + more).min(1.0);
+                let (a, b) = (rate_for(slow, &ranges).unwrap(), rate_for(fast, &ranges).unwrap());
+                prop_assert!(a <= b + 1e-9, "{} gives {}, {} gives {}", slow, a, fast, b);
+            }
+        }
+    }
 }

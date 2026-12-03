@@ -142,6 +142,20 @@ impl StreamParser {
                 break;
             };
             self.scan = at + len;
+            // The limit is on the element, however it arrived: one that came
+            // whole in a single read is held to it like one that came in
+            // pieces. What follows it in the buffer is kept and searched for
+            // the next element.
+            if self.scan - base > self.max_element {
+                out.push(Err(IndiError::TooLarge {
+                    limit: self.max_element,
+                }));
+                self.depth = 0;
+                self.resync = true;
+                self.garbage = false;
+                base = self.scan;
+                continue;
+            }
             match tag {
                 Tag::Open => self.depth += 1,
                 Tag::Close if self.depth == 0 => {
@@ -952,6 +966,40 @@ On
             fn arbitrary_markup_never_panics(text in "[<>/!?\\[\\]\"'= a-zA-Z0-9&;-]{0,300}") {
                 let mut parser = StreamParser::with_max_element(512);
                 let _ = parser.feed(text.as_bytes());
+            }
+
+            // Where the stream is cut makes no difference to what comes out
+            // of it, whatever the stream is: well-formed, broken or too big.
+            #[test]
+            fn markup_cut_anywhere_gives_the_same_messages_and_errors(
+                text in "(<(def|set|new|del|one)?[A-Za-z]{0,6}( [a-z]{1,5}=\"[a-zA-Z0-9 ]{0,8}\")*/?>|</[A-Za-z]{0,8}>|[<>/\"'= a-zA-Z0-9&;\n-]{0,12}){0,40}",
+                piece in 1usize..40,
+                limit in prop_oneof![Just(64usize), Just(512), Just(4096)],
+            ) {
+                let outcome = |results: Vec<Result<IndiMessage, IndiError>>| -> Vec<String> {
+                    results
+                        .into_iter()
+                        .map(|result| match result {
+                            Ok(message) => format!("{message:?}"),
+                            Err(error) => format!("error: {error}"),
+                        })
+                        .collect()
+                };
+                let mut whole = StreamParser::with_max_element(limit);
+                let at_once = outcome(whole.feed(text.as_bytes()));
+                let mut parser = StreamParser::with_max_element(limit);
+                let mut in_pieces = Vec::new();
+                for chunk in text.as_bytes().chunks(piece) {
+                    in_pieces.extend(outcome(parser.feed(chunk)));
+                }
+                // An element over the limit is an error either way, but where
+                // the parser picks up again after one depends on how much of
+                // it had arrived. Everything else must not.
+                let too_large = |outcomes: &[String]| outcomes.iter().any(|o| o.contains("larger than"));
+                prop_assert_eq!(too_large(&in_pieces), too_large(&at_once));
+                if !too_large(&at_once) {
+                    prop_assert_eq!(in_pieces, at_once);
+                }
             }
         }
     }

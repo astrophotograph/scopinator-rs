@@ -764,4 +764,67 @@ mod tests {
         let error = image_from(&blob, None).unwrap_err();
         assert!(error.to_string().contains(".fits.z"), "{error}");
     }
+
+    mod prop {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        const PATTERNS: [BayerPattern; 4] = [
+            BayerPattern::Rggb,
+            BayerPattern::Grbg,
+            BayerPattern::Gbrg,
+            BayerPattern::Bggr,
+        ];
+
+        proptest! {
+            #[test]
+            fn interleaving_moves_every_sample_and_loses_none(
+                pixels in 0usize..40,
+                wide in any::<bool>(),
+                seed in any::<u8>(),
+            ) {
+                let size = if wide { 2 } else { 1 };
+                let planes: Vec<u8> = (0..pixels * 3 * size)
+                    .map(|index| seed.wrapping_add(index as u8))
+                    .collect();
+                let out = interleave(&planes, size);
+                prop_assert_eq!(out.len(), planes.len());
+                // Sample `colour` of pixel `pixel` comes from plane `colour`.
+                for pixel in 0..pixels {
+                    for colour in 0..3 {
+                        let from = (colour * pixels + pixel) * size;
+                        let to = (pixel * 3 + colour) * size;
+                        prop_assert_eq!(&out[to..to + size], &planes[from..from + size]);
+                    }
+                }
+            }
+
+            #[test]
+            fn a_mosaic_shifted_twice_the_same_way_is_itself(
+                which in 0usize..4,
+                x in 0u32..9,
+                y in 0u32..9,
+            ) {
+                let pattern = PATTERNS[which];
+                let once = shifted(pattern, x, y).unwrap();
+                prop_assert_eq!(shifted(once, x, y), Some(pattern));
+                // Only whether each offset is odd matters.
+                prop_assert_eq!(shifted(pattern, x % 2, y % 2), Some(once));
+                // And columns then rows is rows then columns.
+                let columns_first = shifted(shifted(pattern, x, 0).unwrap(), 0, y);
+                let rows_first = shifted(shifted(pattern, 0, y).unwrap(), x, 0);
+                prop_assert_eq!(columns_first, rows_first);
+                prop_assert_eq!(columns_first, Some(once));
+            }
+
+            #[test]
+            fn any_bytes_are_an_image_or_an_error_and_never_a_panic(
+                data in proptest::collection::vec(any::<u8>(), 0..400),
+            ) {
+                let blob = Blob { format: ".fits".into(), data };
+                let _ = image_from(&blob, None);
+            }
+        }
+    }
 }

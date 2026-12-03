@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use common::{EnvelopeMaker, FakeSeestar, device_state_response};
 use rsa::pkcs8::EncodePrivateKey;
-use scopinator_seestar::rpc1::{self, Session, Side};
+use scopinator_seestar::rpc1::{self, FieldContext, Fields, Session, Side};
 use scopinator_seestar::{
     ClientIdentity, ClockSync, InteropKey, SeestarClient, SeestarConfig, SeestarError,
 };
@@ -418,4 +418,170 @@ async fn the_fake_closes_on_a_plain_request_as_the_firmware_does() {
         .await
         .unwrap();
     assert_eq!(lines.next_line().await.unwrap(), None);
+}
+
+/// A telescope whose envelope secret the test knows too, so that it can
+/// make the protected strings such a telescope would send.
+fn key_and_known_telescope() -> (
+    InteropKey,
+    EnvelopeMaker,
+    Arc<std::sync::Mutex<Option<Fields>>>,
+) {
+    let private = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 1024).unwrap();
+    let public = private.to_public_key();
+    let pem = private.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
+    let fields = Arc::new(std::sync::Mutex::new(None));
+    let kept = Arc::clone(&fields);
+    let maker: EnvelopeMaker = Arc::new(move |challenge: &str| {
+        let secret: [u8; rpc1::SECRET_LEN] = std::array::from_fn(|_| rand::random());
+        let data = rpc1::wrap_secret(&mut rand::rngs::OsRng, &public, &secret, challenge).unwrap();
+        *kept.lock().unwrap() = Some(Session::from_secret(&secret, Side::Device).into_parts().2);
+        (data, Session::from_secret(&secret, Side::Device))
+    });
+    (InteropKey::from_pem(pem.as_str()).unwrap(), maker, fields)
+}
+
+fn device_state_with_ap(ap: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": "get_device_state", "code": 0, "id": 0,
+        "result": {"ap": ap}})
+}
+
+#[tokio::test]
+async fn the_access_points_password_is_read_from_its_protected_string() {
+    // Firmware 9.75 (plain messages, an envelope for strings) and 10.03
+    // (everything encrypted, and the string inside still protected).
+    for encrypt in [false, true] {
+        let fake = FakeSeestar::start().await;
+        let (key, telescope, device_fields) = key_and_known_telescope();
+        if encrypt {
+            fake.encrypt_messages(telescope);
+        } else {
+            fake.hand_out_key_envelope(telescope);
+        }
+        let client = connect(
+            &fake,
+            SeestarConfig {
+                interop_key: Some(key),
+                ..SeestarConfig::default()
+            },
+        )
+        .await;
+        assert_eq!(client.is_encrypted(), encrypt);
+
+        let ssid = "S30_1a2b3c";
+        let token = device_fields
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("the handshake made a session")
+            .seal("correct horse", &FieldContext::access_point_password(ssid))
+            .unwrap();
+        assert!(rpc1::is_field(&token));
+        fake.respond(
+            "get_device_state",
+            device_state_with_ap(json!({"ssid": ssid, "passwd": token, "is_5g": true})),
+        );
+        let ap = client.access_point().await.expect("the access point");
+        assert_eq!(ap.ssid, ssid);
+        assert_eq!(ap.password.as_deref(), Some("correct horse"));
+        // The password is not in what gets printed.
+        assert!(!format!("{ap:?}").contains("correct horse"));
+        // Only the access point was asked for.
+        let asked = fake
+            .received_all()
+            .into_iter()
+            .rfind(|msg| msg["method"] == "get_device_state" && msg["params"].is_object())
+            .expect("the request");
+        assert_eq!(asked["params"], json!({"keys": ["ap"]}));
+
+        // The same string again is a replay, and one made for another
+        // network does not open: both are errors, not passwords.
+        let error = client.access_point().await.expect_err("replayed");
+        assert!(matches!(error, SeestarError::AuthFailed(_)), "{error}");
+        let elsewhere = device_fields
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .seal(
+                "correct horse",
+                &FieldContext::access_point_password("S30_000000"),
+            )
+            .unwrap();
+        fake.respond(
+            "get_device_state",
+            device_state_with_ap(json!({"ssid": ssid, "passwd": elsewhere})),
+        );
+        let error = client.access_point().await.expect_err("another network's");
+        assert!(matches!(error, SeestarError::AuthFailed(_)), "{error}");
+        client.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn an_access_point_without_a_session_gives_what_the_telescope_gives() {
+    let fake = FakeSeestar::start().await;
+    let client = SeestarClient::connect_with_ports(LOCALHOST, fake.control_addr, fake.imaging_addr)
+        .await
+        .unwrap();
+    client
+        .wait_for_connection(Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    // Old firmware: the password as it is.
+    fake.respond(
+        "get_device_state",
+        device_state_with_ap(json!({"ssid": "S50_abc", "passwd": "12345678"})),
+    );
+    let ap = client.access_point().await.unwrap();
+    assert_eq!(
+        (ap.ssid.as_str(), ap.password.as_deref()),
+        ("S50_abc", Some("12345678"))
+    );
+
+    // 9.75 without a session: the telescope leaves the password out.
+    fake.respond(
+        "get_device_state",
+        device_state_with_ap(json!({"ssid": "S30_abc"})),
+    );
+    let ap = client.access_point().await.unwrap();
+    assert_eq!((ap.ssid.as_str(), ap.password), ("S30_abc", None));
+
+    // A protected string with nothing to open it: an error that says so.
+    fake.respond(
+        "get_device_state",
+        device_state_with_ap(json!({"ssid": "S30_abc", "passwd": "enc1:AAAA"})),
+    );
+    let error = client.access_point().await.expect_err("no session");
+    assert!(error.to_string().contains("no session"), "{error}");
+
+    // No access point section at all.
+    fake.respond("get_device_state", device_state_response(2670, "6.70"));
+    assert!(client.access_point().await.is_err());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_975_envelope_that_cannot_be_opened_does_not_stop_the_connection() {
+    // Wrapped to another key: no protected strings, and everything else as
+    // before.
+    let fake = FakeSeestar::start().await;
+    let (key, _) = key_and_telescope();
+    let (_, strangers) = key_and_telescope();
+    fake.hand_out_key_envelope(strangers);
+    let client = connect(
+        &fake,
+        SeestarConfig {
+            interop_key: Some(key),
+            ..SeestarConfig::default()
+        },
+    )
+    .await;
+    assert!(!client.is_encrypted());
+    client
+        .send_raw_and_validate("get_setting", None)
+        .await
+        .expect("an answer in plain text");
+    client.shutdown().await;
 }

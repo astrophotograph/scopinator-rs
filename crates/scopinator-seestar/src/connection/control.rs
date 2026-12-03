@@ -77,7 +77,12 @@ struct LinkInfo {
 /// Link state and device identity, shared between the control loop and the
 /// client (sync mutex — never held across await).
 #[derive(Debug, Default)]
-pub(crate) struct Link(std::sync::Mutex<LinkInfo>);
+pub(crate) struct Link(
+    std::sync::Mutex<LinkInfo>,
+    /// The protected strings of the current connection's session, on a
+    /// device that sent a key envelope.
+    std::sync::Mutex<Option<crate::rpc1::Fields>>,
+);
 
 impl Link {
     fn lock(&self) -> std::sync::MutexGuard<'_, LinkInfo> {
@@ -99,6 +104,24 @@ impl Link {
 
     fn set_encrypted(&self, encrypted: bool) {
         self.lock().encrypted = encrypted;
+    }
+
+    fn set_fields(&self, fields: Option<crate::rpc1::Fields>) {
+        *self.1.lock().expect("link mutex poisoned") = fields;
+    }
+
+    /// Open a protected string the device sent on the current connection.
+    /// `None` if the connection has no session to open it with.
+    pub(crate) fn open_field(
+        &self,
+        token: &str,
+        context: &crate::rpc1::FieldContext<'_>,
+    ) -> Option<Result<String, crate::rpc1::Rpc1Error>> {
+        self.1
+            .lock()
+            .expect("link mutex poisoned")
+            .as_mut()
+            .map(|fields| fields.open(token, context))
     }
 
     /// The device's firmware version, once a `get_device_state` reply has
@@ -277,11 +300,18 @@ pub(crate) async fn run(
                         // An encrypted connection, if the device called for
                         // one on a port where it means it.
                         let (sealer, opener) = match negotiated.session.take() {
-                            Some(session) if !PLAIN_PORTS.contains(&addr.port()) => {
-                                let (sealer, opener) = session.split();
-                                (Some(sealer), Some(opener))
+                            Some(session) => {
+                                let (sealer, opener, fields) = session.into_parts();
+                                link.set_fields(Some(fields));
+                                if negotiated.encrypt_messages
+                                    && !PLAIN_PORTS.contains(&addr.port())
+                                {
+                                    (Some(sealer), Some(opener))
+                                } else {
+                                    (None, None)
+                                }
                             }
-                            _ => (None, None),
+                            None => (None, None),
                         };
                         link.set_encrypted(sealer.is_some());
                         let mut out = Outbound {
@@ -346,6 +376,7 @@ pub(crate) async fn run(
 
                         connected.store(false, Ordering::Release);
                         link.set_encrypted(false);
+                        link.set_fields(None);
                         link.set(LinkState::Unknown);
                         info!("control connection lost, will reconnect");
                     }

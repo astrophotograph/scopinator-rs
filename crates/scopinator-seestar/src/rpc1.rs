@@ -54,6 +54,16 @@ const AAD_PREFIX: &[u8; 16] = b"seestar-field-v1";
 /// length: `json` and three empty ones.
 const AAD_CONTEXT: &[u8; 12] = &[0, 4, b'j', b's', b'o', b'n', 0, 0, 0, 0, 0, 0];
 
+/// What a protected string inside a message starts with (firmware 9.75 and
+/// later: the access point's password, and nothing else so far).
+pub const FIELD_PREFIX: &str = "enc1:";
+/// The longest text one protected string carries.
+pub const MAX_FIELD_PLAINTEXT: usize = 128;
+/// The longest protected string, prefix included.
+const MAX_FIELD_TOKEN: usize = 512;
+/// The longest one of the strings a protected string is bound to.
+const MAX_CONTEXT: usize = 256;
+
 /// The names a `key_envelope` must give for its wrapping, key derivation and
 /// cipher to be the ones implemented here.
 pub const WRAP: &str = "RSA-OAEP-SHA256";
@@ -85,6 +95,10 @@ pub enum Rpc1Error {
     /// The message has a line break or a NUL in it, or is too long.
     #[error("message cannot be sent as an rpc1 record")]
     Message,
+    /// The text is too long for a protected string, or one of the strings
+    /// it is bound to is.
+    #[error("text cannot be sent as a protected string")]
+    Field,
     /// Every sequence number has been used.
     #[error("rpc1 sequence exhausted")]
     Exhausted,
@@ -109,12 +123,14 @@ struct Direction {
 }
 
 impl Direction {
-    fn derive(secret: &[u8; SECRET_LEN], name: &str, marker: u8) -> Self {
+    /// The keys of one direction (`c2s` or `s2c`) for one use: `json` for
+    /// whole messages, `wifi` for the protected strings.
+    fn derive(secret: &[u8; SECRET_LEN], context: &str, name: &str, marker: u8) -> Self {
         let (salt, key_material) = secret.split_at(16);
         let mut derived = [0u8; 20];
         Hkdf::<Sha256>::new(Some(salt), key_material)
             .expand(
-                format!("seestar-rpc-v1/json/{name}").as_bytes(),
+                format!("seestar-rpc-v1/{context}/{name}").as_bytes(),
                 &mut derived,
             )
             .expect("20 bytes is within what HKDF-SHA256 gives");
@@ -128,21 +144,90 @@ impl Direction {
         }
     }
 
-    fn to_device(secret: &[u8; SECRET_LEN]) -> Self {
-        Self::derive(secret, "c2s", 0)
+    fn to_device(secret: &[u8; SECRET_LEN], context: &str) -> Self {
+        Self::derive(secret, context, "c2s", 0)
     }
 
-    fn from_device(secret: &[u8; SECRET_LEN]) -> Self {
-        Self::derive(secret, "s2c", 1)
+    fn from_device(secret: &[u8; SECRET_LEN], context: &str) -> Self {
+        Self::derive(secret, context, "s2c", 1)
     }
 
-    fn associated_data(&self, header: &[u8]) -> Vec<u8> {
-        let mut data = Vec::with_capacity(AAD_PREFIX.len() + 1 + HEADER_LEN + AAD_CONTEXT.len());
+    /// The associated data of a record: a fixed prefix, the direction, the
+    /// header, and `context`, the serialized strings the record is bound to.
+    fn associated_data(&self, header: &[u8], context: &[u8]) -> Vec<u8> {
+        let mut data = Vec::with_capacity(AAD_PREFIX.len() + 1 + HEADER_LEN + context.len());
         data.extend_from_slice(AAD_PREFIX);
         data.push(self.marker);
         data.extend_from_slice(header);
-        data.extend_from_slice(AAD_CONTEXT);
+        data.extend_from_slice(context);
         data
+    }
+
+    /// The header of the record with this sequence number.
+    fn header(&self, id: &[u8; 16], sequence: u64) -> [u8; HEADER_LEN] {
+        let mut header = [0u8; HEADER_LEN];
+        header[..16].copy_from_slice(id);
+        header[16..24].copy_from_slice(&sequence.to_be_bytes());
+        header[24..28].copy_from_slice(&self.nonce_prefix);
+        header[28..36].copy_from_slice(&sequence.to_be_bytes());
+        header
+    }
+
+    /// Header, ciphertext and tag of `text` under this direction's key.
+    fn seal(&self, id: &[u8; 16], sequence: u64, text: &[u8], context: &[u8]) -> Option<Vec<u8>> {
+        let header = self.header(id, sequence);
+        let sealed = self
+            .cipher
+            .encrypt(
+                Nonce::from_slice(&header[24..36]),
+                Payload {
+                    msg: text,
+                    aad: &self.associated_data(&header, context),
+                },
+            )
+            .ok()?;
+        let mut record = Vec::with_capacity(HEADER_LEN + sealed.len());
+        record.extend_from_slice(&header);
+        record.extend_from_slice(&sealed);
+        Some(record)
+    }
+
+    /// The text of a record of session `id`, and its sequence number, if
+    /// the record is of that session, above `accepted`, and verifies.
+    fn open(
+        &self,
+        id: &[u8; 16],
+        accepted: u64,
+        record: &[u8],
+        context: &[u8],
+    ) -> Result<(String, u64), Rpc1Error> {
+        let (header, sealed) = record.split_at(HEADER_LEN);
+        if header[..16] != *id {
+            return Err(Rpc1Error::WrongSession);
+        }
+        // The nonce is this direction's prefix and the sequence again.
+        if header[24..28] != self.nonce_prefix || header[28..36] != header[16..24] {
+            return Err(Rpc1Error::Malformed);
+        }
+        let sequence = u64::from_be_bytes(header[16..24].try_into().expect("eight bytes"));
+        if sequence <= accepted {
+            return Err(Rpc1Error::Replay);
+        }
+        let text = self
+            .cipher
+            .decrypt(
+                Nonce::from_slice(&header[24..36]),
+                Payload {
+                    msg: sealed,
+                    aad: &self.associated_data(header, context),
+                },
+            )
+            .map_err(|_| Rpc1Error::Authentication)?;
+        let text = String::from_utf8(text).map_err(|_| Rpc1Error::Malformed)?;
+        if text.contains('\0') {
+            return Err(Rpc1Error::Malformed);
+        }
+        Ok((text, sequence))
     }
 }
 
@@ -152,6 +237,7 @@ impl Direction {
 pub struct Session {
     sealer: Sealer,
     opener: Opener,
+    fields: Fields,
 }
 
 impl std::fmt::Debug for Session {
@@ -165,11 +251,26 @@ impl Session {
     pub fn from_secret(secret: &[u8; SECRET_LEN], side: Side) -> Self {
         let mut id = [0u8; 16];
         id.copy_from_slice(&secret[..16]);
-        let (sealing, opening) = match side {
-            Side::Client => (Direction::to_device(secret), Direction::from_device(secret)),
-            Side::Device => (Direction::from_device(secret), Direction::to_device(secret)),
+        let pair = |context: &str| match side {
+            Side::Client => (
+                Direction::to_device(secret, context),
+                Direction::from_device(secret, context),
+            ),
+            Side::Device => (
+                Direction::from_device(secret, context),
+                Direction::to_device(secret, context),
+            ),
         };
+        let (sealing, opening) = pair("json");
+        let (field_sealing, field_opening) = pair("wifi");
         Self {
+            fields: Fields {
+                id,
+                sealing: field_sealing,
+                opening: field_opening,
+                sent: 0,
+                accepted: 0,
+            },
             sealer: Sealer {
                 id,
                 direction: sealing,
@@ -203,6 +304,11 @@ impl Session {
     /// The two halves, to be used by a writer and a reader separately.
     pub fn split(self) -> (Sealer, Opener) {
         (self.sealer, self.opener)
+    }
+
+    /// The two halves and the session's protected strings.
+    pub fn into_parts(self) -> (Sealer, Opener, Fields) {
+        (self.sealer, self.opener, self.fields)
     }
 }
 
@@ -246,23 +352,10 @@ impl Sealer {
             return Err(Rpc1Error::Message);
         }
         let sequence = self.sent.checked_add(1).ok_or(Rpc1Error::Exhausted)?;
-        let mut record = Vec::with_capacity(HEADER_LEN + message.len() + TAG_LEN);
-        record.extend_from_slice(&self.id);
-        record.extend_from_slice(&sequence.to_be_bytes());
-        record.extend_from_slice(&self.direction.nonce_prefix);
-        record.extend_from_slice(&sequence.to_be_bytes());
-        let sealed = self
+        let record = self
             .direction
-            .cipher
-            .encrypt(
-                Nonce::from_slice(&record[24..36]),
-                Payload {
-                    msg: message.as_bytes(),
-                    aad: &self.direction.associated_data(&record),
-                },
-            )
-            .map_err(|_| Rpc1Error::Message)?;
-        record.extend_from_slice(&sealed);
+            .seal(&self.id, sequence, message.as_bytes(), AAD_CONTEXT)
+            .ok_or(Rpc1Error::Message)?;
         // Counted only once the record exists.
         self.sent = sequence;
         let mut line = String::with_capacity(PREFIX.len() + record.len().div_ceil(3) * 4 + 2);
@@ -309,36 +402,120 @@ impl Opener {
         if !(MIN_RECORD..=MAX_RECORD).contains(&record.len()) || BASE64.encode(&record) != text {
             return Err(Rpc1Error::Malformed);
         }
-        let (header, sealed) = record.split_at(HEADER_LEN);
-        if header[..16] != self.id {
-            return Err(Rpc1Error::WrongSession);
-        }
-        // The nonce is this direction's prefix and the sequence again.
-        if header[24..28] != self.direction.nonce_prefix || header[28..36] != header[16..24] {
-            return Err(Rpc1Error::Malformed);
-        }
-        let sequence = u64::from_be_bytes(header[16..24].try_into().expect("eight bytes"));
-        if sequence <= self.accepted {
-            return Err(Rpc1Error::Replay);
-        }
-        let message = self
-            .direction
-            .cipher
-            .decrypt(
-                Nonce::from_slice(&header[24..36]),
-                Payload {
-                    msg: sealed,
-                    aad: &self.direction.associated_data(header),
-                },
-            )
-            .map_err(|_| Rpc1Error::Authentication)?;
-        let message = String::from_utf8(message).map_err(|_| Rpc1Error::Malformed)?;
-        if message.contains('\0') {
-            return Err(Rpc1Error::Malformed);
-        }
+        let (message, sequence) =
+            self.direction
+                .open(&self.id, self.accepted, &record, AAD_CONTEXT)?;
         // Only a record that verified moves the mark.
         self.accepted = sequence;
         Ok(message)
+    }
+}
+
+/// What a protected string is bound to: the method and the member it
+/// travels in, and the network name it belongs to. A string sealed for one
+/// place does not open in another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldContext<'a> {
+    /// The method whose request or reply carries the string.
+    pub method: &'a str,
+    /// The member, as the firmware names it (`ap.passwd`, `key`, `psk`).
+    pub field: &'a str,
+    /// The SSID of the network the password is for.
+    pub ssid: &'a str,
+}
+
+impl<'a> FieldContext<'a> {
+    /// The access point's password in a `get_device_state` reply.
+    pub fn access_point_password(ssid: &'a str) -> Self {
+        Self {
+            method: "get_device_state",
+            field: "ap.passwd",
+            ssid,
+        }
+    }
+
+    /// The four strings as they go into the associated data, each after its
+    /// two-byte length: `wifi`, then these three.
+    fn serialized(&self) -> Result<Vec<u8>, Rpc1Error> {
+        let mut out = Vec::new();
+        for text in ["wifi", self.method, self.field, self.ssid] {
+            if text.len() > MAX_CONTEXT {
+                return Err(Rpc1Error::Field);
+            }
+            let length = u16::try_from(text.len()).map_err(|_| Rpc1Error::Field)?;
+            out.extend_from_slice(&length.to_be_bytes());
+            out.extend_from_slice(text.as_bytes());
+        }
+        Ok(out)
+    }
+}
+
+/// The protected strings of a session (`enc1`): single values inside
+/// otherwise plain messages, which is all that firmware 9.75 encrypts and
+/// which 10.03 still uses inside its encrypted messages. They have keys and
+/// sequence numbers of their own, apart from the message records'.
+///
+/// Not yet tried on a telescope.
+pub struct Fields {
+    id: [u8; 16],
+    sealing: Direction,
+    opening: Direction,
+    sent: u64,
+    accepted: u64,
+}
+
+impl std::fmt::Debug for Fields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fields")
+            .field("sent", &self.sent)
+            .field("accepted", &self.accepted)
+            .finish_non_exhaustive()
+    }
+}
+
+/// True if `value` claims to be a protected string. Anything else is the
+/// text itself, as older firmware sends it.
+pub fn is_field(value: &str) -> bool {
+    value.starts_with(FIELD_PREFIX)
+}
+
+impl Fields {
+    /// `text` as a protected string for the place `context` names.
+    pub fn seal(&mut self, text: &str, context: &FieldContext<'_>) -> Result<String, Rpc1Error> {
+        if text.len() > MAX_FIELD_PLAINTEXT || text.contains('\0') {
+            return Err(Rpc1Error::Field);
+        }
+        let context = context.serialized()?;
+        let sequence = self.sent.checked_add(1).ok_or(Rpc1Error::Exhausted)?;
+        let record = self
+            .sealing
+            .seal(&self.id, sequence, text.as_bytes(), &context)
+            .ok_or(Rpc1Error::Field)?;
+        self.sent = sequence;
+        Ok(format!("{FIELD_PREFIX}{}", BASE64.encode(record)))
+    }
+
+    /// The text of a protected string received in the place `context`
+    /// names.
+    pub fn open(&mut self, token: &str, context: &FieldContext<'_>) -> Result<String, Rpc1Error> {
+        if token.len() > MAX_FIELD_TOKEN {
+            return Err(Rpc1Error::Malformed);
+        }
+        let text = token
+            .strip_prefix(FIELD_PREFIX)
+            .ok_or(Rpc1Error::Malformed)?;
+        let record = BASE64.decode(text).map_err(|_| Rpc1Error::Malformed)?;
+        if !(MIN_RECORD..=MIN_RECORD + MAX_FIELD_PLAINTEXT).contains(&record.len())
+            || BASE64.encode(&record) != text
+        {
+            return Err(Rpc1Error::Malformed);
+        }
+        let context = context.serialized().map_err(|_| Rpc1Error::Malformed)?;
+        let (text, sequence) = self
+            .opening
+            .open(&self.id, self.accepted, &record, &context)?;
+        self.accepted = sequence;
+        Ok(text)
     }
 }
 
@@ -577,6 +754,129 @@ mod tests {
             Session::open_envelope(&key, &BASE64.encode(short), challenge).err(),
             Some(Rpc1Error::Envelope)
         );
+    }
+
+    const AP: FieldContext<'static> = FieldContext {
+        method: "get_device_state",
+        field: "ap.passwd",
+        ssid: "S30_1a2b3c",
+    };
+
+    fn fields() -> (Fields, Fields) {
+        let (client, device) = pair();
+        (client.into_parts().2, device.into_parts().2)
+    }
+
+    #[test]
+    fn a_protected_string_opens_at_the_other_end_in_the_place_it_was_sealed_for() {
+        let (mut client, mut device) = fields();
+        let token = device.seal("correct horse", &AP).unwrap();
+        assert!(is_field(&token) && !token.contains(['\r', '\n']));
+        assert_eq!(FieldContext::access_point_password("S30_1a2b3c"), AP);
+
+        // Not in another member, method or network.
+        for elsewhere in [
+            FieldContext {
+                field: "passwd",
+                ..AP
+            },
+            FieldContext {
+                method: "pi_get_ap",
+                ..AP
+            },
+            FieldContext {
+                ssid: "S30_000000",
+                ..AP
+            },
+            FieldContext { ssid: "", ..AP },
+        ] {
+            assert_eq!(
+                client.open(&token, &elsewhere),
+                Err(Rpc1Error::Authentication),
+                "{elsewhere:?}"
+            );
+        }
+        // None of those used it up.
+        assert_eq!(client.open(&token, &AP).unwrap(), "correct horse");
+        // Once.
+        assert_eq!(client.open(&token, &AP), Err(Rpc1Error::Replay));
+
+        // And the other way, for the passwords a client sends.
+        let key = FieldContext {
+            method: "pi_set_ap",
+            field: "key",
+            ssid: "S30_1a2b3c",
+        };
+        let token = client.seal("new password", &key).unwrap();
+        assert_eq!(device.open(&token, &key).unwrap(), "new password");
+        // An end does not read what it sealed itself.
+        let own = client.seal("x", &key).unwrap();
+        assert!(client.open(&own, &key).is_err());
+    }
+
+    #[test]
+    fn protected_strings_and_message_records_do_not_stand_in_for_each_other() {
+        let (client, device) = pair();
+        let (mut sealer, _, _) = client.into_parts();
+        let (_, mut opener, mut device_fields) = device.into_parts();
+        // The same secret, other keys: a string is not a message.
+        let token = device_fields.seal("secret", &AP).unwrap();
+        let as_record = format!("{PREFIX}{}", token.strip_prefix(FIELD_PREFIX).unwrap());
+        let (_, mut client_opener, mut client_fields) =
+            Session::from_secret(&fixed_secret(), Side::Client).into_parts();
+        assert!(client_opener.open(&as_record).is_err());
+        // Nor a message a string.
+        let record = sealer.seal("{}").unwrap();
+        let as_token = format!(
+            "{FIELD_PREFIX}{}",
+            record.trim_end().strip_prefix(PREFIX).unwrap()
+        );
+        let mut device_side = Session::from_secret(&fixed_secret(), Side::Device)
+            .into_parts()
+            .2;
+        assert!(device_side.open(&as_token, &AP).is_err());
+        // Their sequence numbers are counted apart: a string sent does not
+        // use up a message's number.
+        assert_eq!(opener.open(&record).unwrap(), "{}");
+        assert_eq!(client_fields.open(&token, &AP).unwrap(), "secret");
+    }
+
+    #[test]
+    fn a_protected_string_has_its_limits() {
+        let (mut client, mut device) = fields();
+        let longest = "p".repeat(MAX_FIELD_PLAINTEXT);
+        let token = device.seal(&longest, &AP).unwrap();
+        assert!(token.len() <= MAX_FIELD_TOKEN);
+        assert_eq!(client.open(&token, &AP).unwrap(), longest);
+        assert_eq!(
+            device.seal(&"p".repeat(MAX_FIELD_PLAINTEXT + 1), &AP),
+            Err(Rpc1Error::Field)
+        );
+        assert_eq!(device.seal("a\0b", &AP), Err(Rpc1Error::Field));
+        let long_name = "n".repeat(MAX_CONTEXT + 1);
+        assert_eq!(
+            device.seal(
+                "x",
+                &FieldContext {
+                    ssid: &long_name,
+                    ..AP
+                }
+            ),
+            Err(Rpc1Error::Field)
+        );
+        // The empty password is a password.
+        let empty = device.seal("", &AP).unwrap();
+        assert_eq!(client.open(&empty, &AP).unwrap(), "");
+
+        for junk in ["", "enc1:", "enc1:AAAA", "password", "rpc1:AAAA"] {
+            assert_eq!(
+                client.open(junk, &AP),
+                Err(Rpc1Error::Malformed),
+                "{junk:?}"
+            );
+        }
+        let too_long = format!("{FIELD_PREFIX}{}", "A".repeat(MAX_FIELD_TOKEN));
+        assert_eq!(client.open(&too_long, &AP), Err(Rpc1Error::Malformed));
     }
 
     #[test]

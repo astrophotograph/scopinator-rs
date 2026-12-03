@@ -10,7 +10,8 @@ pub mod rpc1;
 
 pub use auth::{InteropKey, Verification};
 pub use client::{
-    ClientIdentity, ClockSync, SeestarClient, SeestarConfig, SettingOutcome, SettingResult,
+    AccessPoint, ClientIdentity, ClockSync, SeestarClient, SeestarConfig, SettingOutcome,
+    SettingResult,
 };
 pub use error::{ErrorCode, SeestarError};
 pub use response::{DeviceSummary, SensorSummary};

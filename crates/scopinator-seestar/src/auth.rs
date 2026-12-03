@@ -71,6 +71,7 @@ pub enum Verification {
 
 /// Outcome of [`negotiate`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Negotiated {
     /// The framing the rest of the session must use.
     pub mode: Verification,
@@ -78,11 +79,17 @@ pub struct Negotiated {
     /// (events, a greeting). The caller should route them as if they had
     /// arrived after negotiation.
     pub deferred: Vec<serde_json::Value>,
-    /// The record session, when the device said that this connection's
-    /// messages are to be encrypted (`rpc1`, firmware 10.03). Everything
-    /// sent from here on must then go through it: the device closes a
-    /// connection that sends anything else in plain text.
+    /// The session of the key envelope the device sent with a successful
+    /// `verify_client` (firmware 9.75 and later), when it could be opened.
+    /// Its protected strings are how such a device gives its Wi-Fi
+    /// password.
     pub session: Option<crate::rpc1::Session>,
+    /// The device said that this connection's messages are to be encrypted
+    /// (`rpc1`, firmware 10.03). Everything sent from here on must then go
+    /// through [`session`](Self::session): the device closes a connection
+    /// that sends anything else in plain text. Never true without a
+    /// session.
+    pub encrypt_messages: bool,
 }
 
 /// A loaded RSA signing key, ready to produce challenge signatures.
@@ -176,23 +183,25 @@ where
         partial: Vec::new(),
         deferred: Vec::new(),
     };
-    let (mode, session) = negotiate_mode(&mut io, key).await?;
+    let (mode, envelope) = negotiate_mode(&mut io, key).await?;
+    let (session, encrypt_messages) = envelope.map_or((None, false), |e| (e.session, e.encrypt));
     info!(
         ?mode,
-        encrypted = session.is_some(),
+        encrypted = encrypt_messages,
         "control connection verification negotiated"
     );
     Ok(Negotiated {
         mode,
         deferred: io.deferred,
         session,
+        encrypt_messages,
     })
 }
 
 async fn negotiate_mode<R, W>(
     io: &mut HandshakeIo<'_, R, W>,
     key: Option<&InteropKey>,
-) -> Result<(Verification, Option<crate::rpc1::Session>), SeestarError>
+) -> Result<(Verification, Option<Envelope>), SeestarError>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -267,52 +276,47 @@ where
         .await?
         .ok_or_else(timed_out)?;
     check_verify_client(&resp)?;
-    Ok((Verification::Handshake, session_of(&resp, key, &challenge)?))
+    Ok((
+        Verification::Handshake,
+        Some(envelope_of(&resp, key, &challenge)?),
+    ))
 }
 
-/// The record session a successful `verify_client` reply calls for, if it
-/// calls for one.
+/// What a `verify_client` reply's key envelope amounts to.
+struct Envelope {
+    /// The session, if there is an envelope and it opened.
+    session: Option<crate::rpc1::Session>,
+    /// Whole messages are to be encrypted.
+    encrypt: bool,
+}
+
+/// Read the key envelope of a successful `verify_client` reply.
 ///
-/// The reply's `result.key_envelope.msg_fmt` says how the rest of the
-/// connection is carried: `rpc1` is whole-message encryption (firmware
-/// 10.03). `none`, `enc1` (encrypted Wi-Fi passwords only) and no `msg_fmt`
-/// at all (firmware 9.75; older firmware has no envelope) leave the messages
-/// in plain text.
-fn session_of(
+/// `result.key_envelope.msg_fmt` says how the rest of the connection is
+/// carried: `rpc1` is whole-message encryption (firmware 10.03). `none`,
+/// `enc1` and no `msg_fmt` at all (firmware 9.75) leave the messages in
+/// plain text; the envelope is then still opened if it can be, for the
+/// protected strings such a device sends. Older firmware has no envelope.
+///
+/// Only a device that wants its messages encrypted makes an envelope that
+/// cannot be used an error: on any other, the connection works without.
+fn envelope_of(
     reply: &serde_json::Value,
     key: &InteropKey,
     challenge: &str,
-) -> Result<Option<crate::rpc1::Session>, SeestarError> {
+) -> Result<Envelope, SeestarError> {
     use crate::rpc1;
 
     let Some(envelope) = reply.pointer("/result/key_envelope") else {
-        return Ok(None);
+        return Ok(Envelope {
+            session: None,
+            encrypt: false,
+        });
     };
     let member = |name: &str| envelope.get(name).and_then(|value| value.as_str());
-    match member("msg_fmt") {
-        None | Some("none" | "enc1") => Ok(None),
-        Some("rpc1") => {
-            // Not the wrapping, key derivation or cipher implemented here:
-            // carrying on would only get the connection closed.
-            for (name, known) in [
-                ("wrap", rpc1::WRAP),
-                ("kdf", rpc1::KDF),
-                ("cipher", rpc1::CIPHER),
-            ] {
-                if member(name) != Some(known) {
-                    return Err(SeestarError::AuthFailed(format!(
-                        "the telescope's key envelope has {name} {:?}, and this library knows {known:?}",
-                        member(name).unwrap_or("none")
-                    )));
-                }
-            }
-            let data = member("data").ok_or_else(|| {
-                SeestarError::AuthFailed("the telescope's key envelope has no data".to_string())
-            })?;
-            rpc1::Session::open_envelope(key, data, challenge)
-                .map(Some)
-                .map_err(|e| SeestarError::AuthFailed(e.to_string()))
-        }
+    let encrypt = match member("msg_fmt") {
+        None | Some("none" | "enc1") => false,
+        Some("rpc1") => true,
         // The official app refuses to go on here. Going on in plain text
         // costs nothing: a device that wants more closes the connection.
         Some(other) => {
@@ -320,7 +324,40 @@ fn session_of(
                 msg_fmt = other,
                 "the telescope names a message format this library does not know; using plain text"
             );
-            Ok(None)
+            false
+        }
+    };
+    // Not the wrapping, key derivation or cipher implemented here?
+    let unknown = [
+        ("wrap", rpc1::WRAP),
+        ("kdf", rpc1::KDF),
+        ("cipher", rpc1::CIPHER),
+    ]
+    .into_iter()
+    .find(|(name, known)| member(name) != Some(*known));
+    let opened = match (unknown, member("data")) {
+        (Some((name, known)), _) => Err(format!(
+            "the telescope's key envelope has {name} {:?}, and this library knows {known:?}",
+            member(name).unwrap_or("none")
+        )),
+        (None, None) => Err("the telescope's key envelope has no data".to_string()),
+        (None, Some(data)) => {
+            rpc1::Session::open_envelope(key, data, challenge).map_err(|e| e.to_string())
+        }
+    };
+    match opened {
+        Ok(session) => Ok(Envelope {
+            session: Some(session),
+            encrypt,
+        }),
+        // Carrying on would only get the connection closed.
+        Err(reason) if encrypt => Err(SeestarError::AuthFailed(reason)),
+        Err(reason) => {
+            debug!("key envelope not used: {reason}");
+            Ok(Envelope {
+                session: None,
+                encrypt: false,
+            })
         }
     }
 }

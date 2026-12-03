@@ -627,4 +627,63 @@ mod tests {
         assert!(separation_deg((1.0, 0.0), (1.1, 0.0)) > 1.0);
         assert!(separation_deg((1.0, 10.0), (1.0, 10.2)) > 0.1);
     }
+
+    mod prop {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            #[test]
+            fn a_speed_picks_a_rate_that_exists_and_a_faster_one_never_a_slower(
+                slow in 0.0f64..=1.0,
+                more in 0.0f64..=1.0,
+                count in 1usize..12,
+            ) {
+                let fast = (slow + more).min(1.0);
+                let (a, b) = (rate_index(slow, count).unwrap(), rate_index(fast, count).unwrap());
+                prop_assert!(a < count && b < count);
+                prop_assert!(a <= b);
+                // The direction does not change the rate.
+                prop_assert_eq!(rate_index(-slow, count), Some(a));
+                // Full speed is the fastest rate.
+                prop_assert_eq!(rate_index(1.0, count), Some(count - 1));
+            }
+
+            #[test]
+            fn any_longitude_goes_to_indi_and_back(longitude in -180.0f64..180.0) {
+                let indi = longitude_to_indi(longitude);
+                prop_assert!((0.0..360.0).contains(&indi), "{}", indi);
+                let back = longitude_from_indi(indi);
+                prop_assert!((-180.0..180.0).contains(&back), "{}", back);
+                prop_assert!((back - longitude).abs() < 1e-9, "{} came back {}", longitude, back);
+            }
+
+            #[test]
+            fn any_indi_longitude_is_read_into_plus_or_minus_180(indi in 0.0f64..=360.0) {
+                let longitude = longitude_from_indi(indi);
+                prop_assert!((-180.0..180.0).contains(&longitude), "{}", longitude);
+                // The same place: a whole number of turns apart.
+                let turns = (indi - longitude) / 360.0;
+                prop_assert!((turns - turns.round()).abs() < 1e-9);
+            }
+
+            #[test]
+            fn separation_is_the_same_both_ways_and_nothing_from_a_place_to_itself(
+                ra_a in 0.0f64..24.0, dec_a in -89.0f64..89.0,
+                ra_b in 0.0f64..24.0, dec_b in -89.0f64..89.0,
+            ) {
+                prop_assert_eq!(separation_deg((ra_a, dec_a), (ra_a, dec_a)), 0.0);
+                let there = separation_deg((ra_a, dec_a), (ra_b, dec_b));
+                prop_assert!(there >= 0.0 && there.is_finite());
+                // A whole turn of right ascension is no distance.
+                let wrapped = separation_deg((ra_a + 24.0, dec_a), (ra_b, dec_b));
+                prop_assert!((there - wrapped).abs() < 1e-6, "{} and {}", there, wrapped);
+                // At the same declination, the same either way round.
+                let level = separation_deg((ra_a, dec_a), (ra_b, dec_a));
+                let back = separation_deg((ra_b, dec_a), (ra_a, dec_a));
+                prop_assert!((level - back).abs() < 1e-9);
+            }
+        }
+    }
 }

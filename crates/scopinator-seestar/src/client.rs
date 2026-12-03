@@ -80,6 +80,27 @@ impl ClientIdentity {
     }
 }
 
+/// The telescope's own Wi-Fi network, from
+/// [`SeestarClient::access_point`].
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AccessPoint {
+    /// The network's name.
+    pub ssid: String,
+    /// Its password, when the telescope gave it.
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for AccessPoint {
+    /// The password is not printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccessPoint")
+            .field("ssid", &self.ssid)
+            .field("password", &self.password.as_ref().map(|_| "<hidden>"))
+            .finish()
+    }
+}
+
 /// Setting the telescope's clock at connect.
 ///
 /// The telescope works out where targets are from its own clock. One that
@@ -461,6 +482,23 @@ impl SeestarClient {
 
     /// The plan the device holds and its state, from `iscope_get_app_state`.
     /// `None` if the device holds no plan.
+    ///
+    /// This is where to read how a plan is doing (seestar-spec, plan
+    /// scheduling R26a to R26c, firmware 9.75):
+    ///
+    /// - The plan's own `state` is `working` from start to end, through the
+    ///   waits between targets as well; `complete`, `fail` and `cancel` are
+    ///   where it ends.
+    /// - The view state of `get_view_state` is **not** the plan's. Each
+    ///   target runs in a view that is stopped when its time is up, so that
+    ///   state reads `cancel` at every hand-off between targets, and a
+    ///   finished view lingers until the next one starts. A poller that
+    ///   takes it for the plan sees a plan "cancelled" that is running.
+    /// - The target reported is the most recent one, running or not, and
+    ///   its result in the plan's list can lag behind a target that is
+    ///   still under way.
+    /// - Reading a plan that has ended can make the telescope save it and
+    ///   write its report, once. It never starts or stops one.
     pub async fn view_plan_state(&self) -> Result<Option<ViewPlanEventData>, SeestarError> {
         let state = self
             .send_raw_and_validate("iscope_get_app_state", None)
@@ -469,6 +507,59 @@ impl SeestarClient {
             None | Some(serde_json::Value::Null) => Ok(None),
             Some(plan) => Ok(Some(serde_json::from_value(plan.clone())?)),
         }
+    }
+
+    /// The name and password of the telescope's own Wi-Fi network, from
+    /// `get_device_state`.
+    ///
+    /// Firmware 9.75 and later send the password as a protected string
+    /// (`enc1`), which needs the session of the handshake's key envelope:
+    /// so an interop key, and a connection made with it. Without one such
+    /// a device leaves the password out, and it is `None` here. Older
+    /// firmware sends it as it is. A protected string that cannot be opened
+    /// is an error.
+    ///
+    /// Reading only: this crate has no call that changes the telescope's
+    /// network. Read this way on a Seestar S30 on firmware 9.75.
+    pub async fn access_point(&self) -> Result<AccessPoint, SeestarError> {
+        let state = self
+            .send_raw_and_validate(
+                "get_device_state",
+                Some(serde_json::json!({"keys": ["ap"]})),
+            )
+            .await?;
+        let ap = state
+            .get("ap")
+            .ok_or_else(|| SeestarError::MalformedResponse {
+                id: 0,
+                reason: "the device state has no access point section".to_string(),
+                raw: String::new(),
+            })?;
+        let text = |name: &str| ap.get(name).and_then(|value| value.as_str());
+        let ssid = text("ssid").unwrap_or_default().to_string();
+        let password = match text("passwd") {
+            None => None,
+            Some(token) if crate::rpc1::is_field(token) => {
+                let context = crate::rpc1::FieldContext::access_point_password(&ssid);
+                match self.link.open_field(token, &context) {
+                    Some(Ok(password)) => Some(password),
+                    Some(Err(e)) => {
+                        return Err(SeestarError::AuthFailed(format!(
+                            "the access point's password could not be read: {e}"
+                        )));
+                    }
+                    None => {
+                        return Err(SeestarError::AuthFailed(
+                            "the access point's password is protected and this connection has \
+                             no session to read it with"
+                                .to_string(),
+                        ));
+                    }
+                }
+            }
+            Some(plain) => Some(plain.to_string()),
+        };
+        Ok(AccessPoint { ssid, password })
     }
 
     /// Send any control method by name and wait for the response.
