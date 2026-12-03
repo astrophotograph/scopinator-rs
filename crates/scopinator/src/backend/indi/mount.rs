@@ -2,31 +2,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use scopinator_indi::protocol::message::IndiMessage;
-use scopinator_indi::protocol::property::{PropertyState, SwitchState};
+use scopinator_indi::protocol::property::PropertyState;
 use scopinator_indi::standard::telescope as names;
 use scopinator_indi::{IndiDevice, Property};
 use scopinator_types::{
     AltAzCoordinates, Coordinates, DecDegrees, DeviceId, DeviceInfo, DeviceKind, Epoch,
     GuideDirection, MountAxis, PierSide, RaDegrees, SiteLocation, SlewState, TrackingRate,
 };
-use tokio::sync::broadcast::error::RecvError;
 
-use super::neutral;
+use super::{ANSWER_TIMEOUT, CONNECT_TIMEOUT, neutral};
 use crate::device::capabilities::MountCapabilities;
 use crate::device::status::{DeviceStatus, MountStatus};
 use crate::device::traits::{Device, Mount};
 use crate::error::ScopinatorError;
 
-/// How long the driver gets to say that it is connected.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a connected driver gets to define its coordinates.
-const DEFINITIONS_TIMEOUT: Duration = Duration::from_secs(5);
-/// The driver has finished defining itself when it has defined nothing for
-/// this long.
-const DEFINITIONS_QUIET: Duration = Duration::from_millis(250);
-/// How long a slew or sync waits to hear what the driver made of it.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 /// A mount this close to a target, in degrees on the sky, is at it.
 const AT_TARGET_DEG: f64 = 0.05;
 
@@ -70,59 +59,20 @@ impl IndiMount {
         &self.device
     }
 
-    /// The property, or why there is none: the driver is not connected, or
-    /// it has no such property.
     fn require(&self, property: &str) -> Result<Property, ScopinatorError> {
-        self.device.property(property).ok_or_else(|| {
-            if self.is_connected() {
-                ScopinatorError::NotSupported(format!("{property} on {}", self.device.name()))
-            } else {
-                ScopinatorError::NotConnected
-            }
-        })
+        super::require(&self.device, property)
     }
 
     fn has_member(&self, property: &str, member: &str) -> bool {
-        self.device
-            .property(property)
-            .is_some_and(|property| property.member(member).is_some())
+        super::has_member(&self.device, property, member)
     }
 
     fn writable(&self, property: &str) -> bool {
-        self.device
-            .property(property)
-            .is_some_and(|property| property.permission.can_write())
+        super::writable(&self.device, property)
     }
 
-    /// Turn `on` on and every other member of the switch property off.
-    /// `None` turns them all off.
     async fn select(&self, property: &str, on: Option<&str>) -> Result<(), ScopinatorError> {
-        let current = self.require(property)?;
-        if let Some(member) = on
-            && current.member(member).is_none()
-        {
-            return Err(ScopinatorError::NotSupported(format!(
-                "{property}.{member} on {}",
-                self.device.name()
-            )));
-        }
-        let values: Vec<(&str, SwitchState)> = current
-            .members
-            .iter()
-            .map(|member| {
-                let state = if on == Some(member.name.as_str()) {
-                    SwitchState::On
-                } else {
-                    SwitchState::Off
-                };
-                (member.name.as_str(), state)
-            })
-            .collect();
-        self.device
-            .client()
-            .set_switches(self.device.name(), property, &values)
-            .await
-            .map_err(neutral)
+        super::select(&self.device, property, on).await
     }
 
     async fn set_numbers(
@@ -130,16 +80,11 @@ impl IndiMount {
         property: &str,
         values: &[(&str, f64)],
     ) -> Result<(), ScopinatorError> {
-        self.require(property)?;
-        self.device
-            .client()
-            .set_numbers(self.device.name(), property, values)
-            .await
-            .map_err(neutral)
+        super::set_numbers(&self.device, property, values).await
     }
 
     fn is_on(&self, property: &str, member: &str) -> bool {
-        self.device.switch(property, member) == Some(SwitchState::On)
+        super::is_on(&self.device, property, member)
     }
 
     /// `coords` as the hours and degrees of date that INDI takes.
@@ -166,18 +111,16 @@ impl IndiMount {
 
         let deadline = tokio::time::Instant::now() + ANSWER_TIMEOUT;
         loop {
-            let update = match tokio::time::timeout_at(deadline, messages.recv()).await {
+            let Some(update) = super::next_update(
+                &self.device,
+                &mut messages,
+                names::EQUATORIAL_EOD_COORD,
+                deadline,
+            )
+            .await?
+            else {
                 // No word: the driver is taken to have accepted.
-                Err(_) => return Ok(()),
-                Ok(Err(RecvError::Closed)) => return Err(ScopinatorError::NotConnected),
-                Ok(Err(RecvError::Lagged(_))) => continue,
-                Ok(Ok(IndiMessage::Update(update)))
-                    if update.device == self.device.name()
-                        && update.name == names::EQUATORIAL_EOD_COORD =>
-                {
-                    update
-                }
-                Ok(Ok(_)) => continue,
+                return Ok(());
             };
             match update.state {
                 Some(PropertyState::Alert) => {
@@ -200,26 +143,6 @@ impl IndiMount {
                         return Ok(());
                     }
                 }
-            }
-        }
-    }
-
-    /// Wait until the driver has stopped defining properties.
-    async fn definitions_settled(&self) {
-        let mut messages = self.device.client().subscribe();
-        let deadline = tokio::time::Instant::now() + DEFINITIONS_TIMEOUT;
-        let mut quiet_until = tokio::time::Instant::now() + DEFINITIONS_QUIET;
-        loop {
-            match tokio::time::timeout_at(quiet_until.min(deadline), messages.recv()).await {
-                Ok(Ok(IndiMessage::Define(definition)))
-                    if definition.device == self.device.name() =>
-                {
-                    quiet_until = tokio::time::Instant::now() + DEFINITIONS_QUIET;
-                }
-                // Anything else, the mount's position among it, is not a
-                // definition and does not break the quiet.
-                Ok(Ok(_) | Err(RecvError::Lagged(_))) => {}
-                Ok(Err(RecvError::Closed)) | Err(_) => return,
             }
         }
     }
@@ -275,28 +198,7 @@ impl Device for IndiMount {
     /// Connect the driver to its mount, and wait until it has defined what
     /// it has.
     async fn connect(&self) -> Result<(), ScopinatorError> {
-        self.device
-            .connect(CONNECT_TIMEOUT)
-            .await
-            .map_err(neutral)?;
-        self.device
-            .client()
-            .wait_for(
-                self.device.name(),
-                names::EQUATORIAL_EOD_COORD,
-                DEFINITIONS_TIMEOUT,
-                |_| true,
-            )
-            .await
-            .map_err(|_| {
-                ScopinatorError::Backend(format!(
-                    "{} is connected but has no {}: is it a telescope?",
-                    self.device.name(),
-                    names::EQUATORIAL_EOD_COORD
-                ))
-            })?;
-        self.definitions_settled().await;
-        Ok(())
+        super::connect(&self.device, names::EQUATORIAL_EOD_COORD).await
     }
 
     async fn disconnect(&self) -> Result<(), ScopinatorError> {
@@ -309,7 +211,7 @@ impl Device for IndiMount {
     /// Whether the driver says, right now, that it is connected to its
     /// mount, over a connection to the server that is up.
     fn is_connected(&self) -> bool {
-        self.device.client().is_connected() && self.device.is_connected()
+        super::connected(&self.device)
     }
 
     async fn get_status(&self) -> Result<DeviceStatus, ScopinatorError> {

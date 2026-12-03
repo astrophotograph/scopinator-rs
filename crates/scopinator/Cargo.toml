@@ -36,3 +36,7 @@ tokio = { workspace = true, features = ["test-util"] }
 [[example]]
 name = "indi_mount_check"
 required-features = ["indi"]
+
+[[example]]
+name = "indi_camera_check"
+required-features = ["indi"]

@@ -32,9 +32,16 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   the equinox of date, which is what INDI's `EQUATORIAL_EOD_COORD` is in. What the mount can
   do follows from the properties its driver has defined. A failed slew is reported once by
   `is_slewing`, and coordinates the driver refuses are an error from the slew itself.
-  Checked against `indi_simulator_telescope` with `examples/indi_mount_check.rs`. There is no
-  `IndiBackend` yet: the mount is made from an `IndiDevice` by hand, and the camera, focuser
-  and filter wheel are still to come.
+  Checked against `indi_simulator_telescope` with `examples/indi_mount_check.rs`.
+- `scopinator::backend::indi::IndiCamera` (feature `indi`): an INDI CCD as a neutral `Camera`.
+  Exposures with a duration, binning, a subframe, kind of frame, gain and offset (wherever the
+  driver keeps them), each setting sent only when it differs from what the camera has. The
+  image arrives by itself as FITS and is kept until `get_image` takes it: 8 or 16 bits, mono,
+  Bayer or three planes. Cooler, target temperature and cooler power where the driver has
+  them. A failed exposure is reported once. Checked against `indi_simulator_ccd` with
+  `examples/indi_camera_check.rs`.
+- There is no `IndiBackend` yet: the mount and camera are made from an `IndiDevice` by hand,
+  and the focuser and filter wheel are still to come.
 
 ### Fixed
 
