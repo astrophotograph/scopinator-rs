@@ -5,6 +5,8 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-03
+
 ### Fixed
 
 - `SeestarClient::shutdown` left the control socket open: the task reading from it was never
@@ -695,7 +697,8 @@ Command and event modelling checked against captured sessions from a Seestar S30
 - RSA interop-key authentication for Seestar firmware 7.18 and later ([#1](https://github.com/astrophotograph/scopinator-rs/pull/1)).
 - More settings ([#2](https://github.com/astrophotograph/scopinator-rs/pull/2)).
 
-[Unreleased]: https://github.com/astrophotograph/scopinator-rs/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/astrophotograph/scopinator-rs/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/astrophotograph/scopinator-rs/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/astrophotograph/scopinator-rs/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/astrophotograph/scopinator-rs/compare/v0.8.3...v0.8.4
