@@ -124,7 +124,7 @@ pub(crate) async fn run(
     addr: SocketAddr,
     frame_tx: broadcast::Sender<Arc<ImageFrame>>,
     connected: Arc<AtomicBool>,
-    shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
     mut cmd_rx: mpsc::Receiver<Vec<u8>>,
 ) {
     // Unit tests pin exact reconnect timing, so they run without jitter.
@@ -143,7 +143,13 @@ pub(crate) async fn run(
 
         info!("connecting to telescope imaging at {addr}");
 
-        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+        let attempt = reconnect::unless_stopped(
+            &mut shutdown,
+            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)),
+        )
+        .await;
+        let Some(attempt) = attempt else { continue };
+        match attempt {
             Ok(Ok(stream)) => {
                 if let Err(e) = stream.set_nodelay(true) {
                     warn!("failed to set TCP_NODELAY on imaging: {e}");
@@ -155,6 +161,9 @@ pub(crate) async fn run(
                 run_imaging_connected(stream, &frame_tx, shutdown.clone(), &mut cmd_rx).await;
 
                 connected.store(false, Ordering::Release);
+                if *shutdown.borrow() {
+                    continue;
+                }
                 info!("imaging connection lost, will reconnect");
             }
             Ok(Err(e)) => {
@@ -166,7 +175,7 @@ pub(crate) async fn run(
         }
 
         let wait = policy.next_backoff();
-        tokio::time::sleep(wait).await;
+        reconnect::unless_stopped(&mut shutdown, tokio::time::sleep(wait)).await;
     }
 }
 
@@ -213,7 +222,10 @@ async fn run_imaging_connected(
         }
     }
 
+    // Stopped and waited for, so that both halves of the socket are gone
+    // (and it is closed) when this returns.
     reader_handle.abort();
+    let _ = reader_handle.await;
 }
 
 /// Reader loop: read frames until EOF, error, or shutdown.

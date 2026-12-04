@@ -48,3 +48,23 @@ required-features = ["indi"]
 [[example]]
 name = "indi_info"
 required-features = ["indi"]
+
+[[example]]
+name = "alpaca_info"
+required-features = ["alpaca"]
+
+[[example]]
+name = "alpaca_verify"
+required-features = ["alpaca"]
+
+[[example]]
+name = "seestar_info"
+required-features = ["seestar"]
+
+[[example]]
+name = "seestar_verify"
+required-features = ["seestar"]
+
+[[example]]
+name = "seestar_wide"
+required-features = ["seestar"]

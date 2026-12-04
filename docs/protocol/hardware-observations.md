@@ -565,6 +565,8 @@ observed by its authors on one S50 Pro on 2026-12-01, and what this client does 
   and `ssid`, `passwd` was an `enc1:` string of 85 characters, and it opened to 8 characters.
   The same connection's control messages were not encrypted. Without a key this firmware
   does not let a client connect at all, so what it sends an unverified client was not seen.
+  The S50 on 6.70, the same day: `passwd` came as it is (8 characters), with the marker and
+  with the handshake alike, and `access_point` returned it unchanged.
 - This is not strong protection and should not be taken for it: the key is the same in every
   copy of the official app, a recorded handshake can be opened by anyone who has it, and the
   telescope does not prove who it is.

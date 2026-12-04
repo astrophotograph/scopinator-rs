@@ -251,7 +251,7 @@ pub(crate) async fn run(
     request_rx: mpsc::Receiver<ClientRequest>,
     event_tx: broadcast::Sender<SeestarEvent>,
     connected: Arc<AtomicBool>,
-    shutdown: tokio::sync::watch::Receiver<bool>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
     options: Options,
     link: Arc<Link>,
 ) {
@@ -279,7 +279,15 @@ pub(crate) async fn run(
 
         info!("connecting to telescope control at {addr}");
 
-        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+        // A shutdown ends the attempt where it stands, the negotiation
+        // included: what is dropped here closes the socket.
+        let attempt = reconnect::unless_stopped(
+            &mut shutdown,
+            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)),
+        )
+        .await;
+        let Some(attempt) = attempt else { continue };
+        match attempt {
             Ok(Ok(stream)) => {
                 if let Err(e) = stream.set_nodelay(true) {
                     warn!("failed to set TCP_NODELAY: {e}");
@@ -293,9 +301,15 @@ pub(crate) async fn run(
 
                 // Negotiate before advertising the connection as ready. An
                 // unverified socket silently consumes requests.
-                match crate::auth::negotiate(&mut reader, &mut write_half, interop_key.as_deref())
-                    .await
-                {
+                let negotiation = reconnect::unless_stopped(
+                    &mut shutdown,
+                    crate::auth::negotiate(&mut reader, &mut write_half, interop_key.as_deref()),
+                )
+                .await;
+                let Some(negotiation) = negotiation else {
+                    continue;
+                };
+                match negotiation {
                     Ok(mut negotiated) => {
                         // An encrypted connection, if the device called for
                         // one on a port where it means it.
@@ -378,6 +392,10 @@ pub(crate) async fn run(
                         link.set_encrypted(false);
                         link.set_fields(None);
                         link.set(LinkState::Unknown);
+                        if *shutdown.borrow() {
+                            flush_pending(&state);
+                            continue;
+                        }
                         info!("control connection lost, will reconnect");
                     }
                     Err(
@@ -418,7 +436,7 @@ pub(crate) async fn run(
         flush_pending(&state);
 
         let wait = policy.next_backoff();
-        tokio::time::sleep(wait).await;
+        reconnect::unless_stopped(&mut shutdown, tokio::time::sleep(wait)).await;
     }
 }
 
@@ -458,7 +476,7 @@ async fn run_connected(
     };
 
     // Reader task
-    let reader_handle = {
+    let mut reader_handle = {
         let state = Arc::clone(&state);
         tokio::spawn(async move {
             reader_task(inbound, state, event_tx).await;
@@ -471,8 +489,15 @@ async fn run_connected(
 
     // Wait for either task to finish.
     tokio::select! {
-        _ = &mut writer_handle => {},
-        _ = reader_handle => {
+        _ = &mut writer_handle => {
+            // The writer ends first at a shutdown or a failed write. The
+            // reader holds the other half of the socket and would keep the
+            // connection open for as long as the telescope does; stopped
+            // here, both halves are gone and the socket closes.
+            reader_handle.abort();
+            let _ = (&mut reader_handle).await;
+        },
+        _ = &mut reader_handle => {
             // The caller flushes the pending requests next, and the writer
             // must be gone by then: it can still pick a request off the
             // queue and register it, and one registered after the flush is

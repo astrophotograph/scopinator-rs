@@ -88,6 +88,25 @@ impl Default for ReconnectPolicy {
     }
 }
 
+/// Wait until the client has been told to shut down (or has been dropped).
+pub(crate) async fn stopped(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    // An error means the sender is gone, which is the same thing.
+    let _ = shutdown.wait_for(|stop| *stop).await;
+}
+
+/// Run `work` unless the client is told to shut down first. `None` means
+/// it was, and `work` was dropped where it stood.
+pub(crate) async fn unless_stopped<T>(
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        () = stopped(shutdown) => None,
+        value = work => Some(value),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

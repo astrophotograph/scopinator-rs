@@ -30,15 +30,15 @@
 //! - TestWrite::test_write_connection_reset_reconnect_fails ->
 //!   `reconnect_failure_fails_pending_and_times_out_new_sends`
 //! - TestClose::test_close_sets_disconnected ->
-//!   `shutdown_marks_disconnected_and_stops_reconnects`
+//!   `shutdown_closes_the_socket_and_stops_reconnects`
 //! - TestClose::test_close_calls_writer_close ->
-//!   `shutdown_marks_disconnected_and_stops_reconnects` (pins the difference:
-//!   Rust has no writer.close() — the TCP link lingers after shutdown)
+//!   `shutdown_closes_the_socket_and_stops_reconnects` (the socket is
+//!   closed when `shutdown()` returns)
 //! - TestClose::test_close_handles_connection_reset_on_wait_closed ->
-//!   `shutdown_marks_disconnected_and_stops_reconnects` (Rust teardown is
+//!   `shutdown_closes_the_socket_and_stops_reconnects` (Rust teardown is
 //!   infallible; nothing can raise during close)
 //! - TestClose::test_close_without_writer ->
-//!   `shutdown_marks_disconnected_and_stops_reconnects` (double shutdown is a
+//!   `shutdown_closes_the_socket_and_stops_reconnects` (double shutdown is a
 //!   no-op) and `never_connected_client_stays_disconnected_and_times_out`
 //!   (shutdown of a never-connected client)
 //! - TestRead::test_read_success -> control.rs unit
@@ -115,7 +115,7 @@
 //!   after a connection dies, so "reconnect while connected" cannot arise.
 //! - TestReconnectWithBackoff::test_callback_returns_false_skips_reconnect: no
 //!   `_should_reconnect_callback`; the only way to suppress reconnecting is
-//!   `shutdown()` (pinned in `shutdown_marks_disconnected_and_stops_reconnects`).
+//!   `shutdown()` (pinned in `shutdown_closes_the_socket_and_stops_reconnects`).
 //! - TestReconnectWithBackoff::test_reboot_detection_after_3_attempts: reboot
 //!   detection is a Python-only feature (see
 //!   docs/bugs/reconnect-backoff-parity.md); Rust's failure counter and backoff
@@ -915,16 +915,14 @@ async fn reconnect_failure_fails_pending_and_times_out_new_sends() {
 // tolerates a dead/reset connection) and TestClose::test_close_without_writer
 // (close with nothing to close must not raise).
 //
-// DIFFERENCE vs Python, pinned: Python's close() calls writer.close() /
-// wait_closed(), tearing the TCP socket down (tolerating a reset during it).
-// Rust's shutdown() only signals the writer task; the detached reader task
-// still holds its half of the TcpStream, so the TCP link LINGERS after
-// shutdown — the fake's connection stays established — until the runtime
-// itself is torn down. Rust's teardown is infallible (a dropped socket
-// cannot raise), so there is no reset-during-close to tolerate: shutdown
-// after the link is already dead is just a no-op.
+// As in Python, where close() calls writer.close() / wait_closed(): when
+// shutdown() returns, both of the client's tasks have ended and the socket
+// is closed, so the telescope sees the connection end. (It used to linger:
+// the reader task kept its half of the stream until the runtime went.)
+// Rust's teardown is infallible, so there is no reset-during-close to
+// tolerate: shutdown after the link is already dead is just a no-op.
 #[tokio::test(start_paused = true)]
-async fn shutdown_marks_disconnected_and_stops_reconnects() {
+async fn shutdown_closes_the_socket_and_stops_reconnects() {
     let fake = FakeSeestar::start().await;
     let client = connect(&fake).await;
     assert!(client.is_control_connected());
@@ -934,31 +932,28 @@ async fn shutdown_marks_disconnected_and_stops_reconnects() {
     client.shutdown().await;
     client.shutdown().await;
 
-    // Bounded (virtual-time) wait for the loop to mark the link dead.
-    let mut down = false;
-    for _ in 0..200 {
-        if !client.is_control_connected() {
-            down = true;
-            break;
-        }
-        tokio::time::advance(Duration::from_millis(5)).await;
-        tokio::task::yield_now().await;
-    }
-    assert!(down, "shutdown never marked the connection disconnected");
-
-    // The lingering link: the fake's connection is still established after
-    // shutdown — Rust has no writer.close() (see the comment above).
-    assert_eq!(
-        fake.active_control_connections(),
-        1,
-        "TCP link should linger after shutdown"
+    // No waiting: the link is marked down by the time shutdown returns.
+    assert!(
+        !client.is_control_connected(),
+        "shutdown returned with the connection still marked up"
     );
 
-    // Killing the lingering link afterwards must NOT bring the client back:
-    // the run loop has exited, so no reconnect happens. A live loop would
-    // reconnect within the 1 s policy backoff, so step virtual time well
-    // past it before asserting.
-    fake.drop_connection();
+    // And the socket is closed: the telescope's end sees the connection
+    // finish. That takes real socket readiness, so wait in real time.
+    let mut closed = false;
+    for _ in 0..500 {
+        if fake.active_control_connections() == 0 {
+            closed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        tokio::task::yield_now().await;
+    }
+    assert!(closed, "the socket was still open after shutdown");
+
+    // Nothing brings the client back: the run loop has exited, so no
+    // reconnect happens. A live loop would reconnect within the 1 s policy
+    // backoff, so step virtual time well past it before asserting.
     for _ in 0..100 {
         tokio::time::advance(Duration::from_millis(50)).await;
         tokio::task::yield_now().await;

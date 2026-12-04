@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::auth::{InteropKey, Verification};
 use crate::command::params::{
@@ -206,6 +206,9 @@ fn setting_matches(actual: &serde_json::Value, expected: &serde_json::Value) -> 
 /// Default command response timeout.
 pub const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long [`SeestarClient::shutdown`] waits for the connections to close.
+pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// `id` used for client-issued imaging-port commands. The device echoes its
 /// low byte in every reply header, and stream frames repeat the id of
 /// `begin_streaming`.
@@ -250,6 +253,8 @@ pub struct SeestarClient {
     imaging_connected: Arc<AtomicBool>,
     /// Shutdown signal.
     shutdown_tx: watch::Sender<bool>,
+    /// The two connection tasks, until `shutdown` has waited for them.
+    tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Per-command response timeout.
     response_timeout: Duration,
     /// Serializes one-shot image requests and counts them for id allocation.
@@ -340,6 +345,8 @@ impl SeestarClient {
         let response_timeout = config.response_timeout.unwrap_or(DEFAULT_RESPONSE_TIMEOUT);
         let clock_sync = config.clock_sync;
 
+        let mut tasks = Vec::with_capacity(2);
+
         // Spawn control connection task
         {
             let event_tx = event_tx.clone();
@@ -348,7 +355,7 @@ impl SeestarClient {
             let interop_key = interop_key.clone();
             let link = Arc::clone(&link);
 
-            tokio::spawn(async move {
+            tasks.push(tokio::spawn(async move {
                 control::run(
                     control_addr,
                     request_rx,
@@ -362,7 +369,7 @@ impl SeestarClient {
                     link,
                 )
                 .await;
-            });
+            }));
         }
 
         // Spawn imaging connection task
@@ -371,7 +378,7 @@ impl SeestarClient {
             let connected = Arc::clone(&imaging_connected);
             let shutdown_rx = shutdown_rx.clone();
 
-            tokio::spawn(async move {
+            tasks.push(tokio::spawn(async move {
                 imaging::run(
                     imaging_addr,
                     frame_tx,
@@ -380,7 +387,7 @@ impl SeestarClient {
                     imaging_cmd_rx,
                 )
                 .await;
-            });
+            }));
         }
 
         info!(
@@ -396,6 +403,7 @@ impl SeestarClient {
             link,
             imaging_connected,
             shutdown_tx,
+            tasks: std::sync::Mutex::new(tasks),
             response_timeout,
             image_requests: tokio::sync::Mutex::new(0),
         })
@@ -1045,10 +1053,32 @@ impl SeestarClient {
         Ok(())
     }
 
-    /// Shut down all connections gracefully.
+    /// Close both connections and stop reconnecting.
+    ///
+    /// When this returns the sockets are closed: the telescope allows only
+    /// a few clients at once, and a connection left open holds one of the
+    /// places. Requests still waiting for a reply fail with
+    /// [`SeestarError::Disconnected`]. A connection attempt or handshake
+    /// in progress is abandoned. Calling it again does nothing.
+    ///
+    /// The wait is bounded ([`SHUTDOWN_TIMEOUT`]): a write stuck against a
+    /// telescope that has stopped reading is left behind, and its socket
+    /// closes when the write gives up.
+    ///
+    /// Dropping the client gives the same signal without the wait.
     pub async fn shutdown(&self) {
         debug!("shutting down client");
         let _ = self.shutdown_tx.send(true);
+        let tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        let ended = tokio::time::timeout(SHUTDOWN_TIMEOUT, async {
+            for task in tasks {
+                let _ = task.await;
+            }
+        })
+        .await;
+        if ended.is_err() {
+            warn!("the connections had not closed {SHUTDOWN_TIMEOUT:?} after shutdown");
+        }
     }
 }
 
