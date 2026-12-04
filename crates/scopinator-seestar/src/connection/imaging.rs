@@ -206,18 +206,28 @@ async fn run_imaging_connected(
             _ = interval.tick() => {
                 let mut msg = ImagingCommand::TestConnection.serialize(u64::from(request_id::HEARTBEAT));
                 msg.extend_from_slice(b"\r\n");
-                if let Err(e) = write_half.write_all(&msg).await {
-                    debug!("imaging heartbeat write error: {e}");
-                    break;
+                // A write to a telescope that has stopped reading does
+                // not end, so a shutdown must be able to interrupt it.
+                match reconnect::unless_stopped(&mut shutdown, write_half.write_all(&msg)).await {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => {
+                        debug!("imaging heartbeat write error: {e}");
+                        break;
+                    }
+                    None => break,
                 }
             }
             Some(cmd) = cmd_rx.recv() => {
-                if let Err(e) = write_half.write_all(&cmd).await {
-                    debug!("imaging cmd write error: {e}");
-                    break;
+                match reconnect::unless_stopped(&mut shutdown, write_half.write_all(&cmd)).await {
+                    Some(Ok(())) => {}
+                    Some(Err(e)) => {
+                        debug!("imaging cmd write error: {e}");
+                        break;
+                    }
+                    None => break,
                 }
             }
-            _ = shutdown.changed() => break,
+            () = reconnect::stopped(&mut shutdown) => break,
             _ = &mut reader_handle => break,
         }
     }

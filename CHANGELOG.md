@@ -11,8 +11,9 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   stopped, so the connection lasted until the program ended and went on holding one of the
   telescope's few client places. `shutdown` now closes both sockets and returns once they
   are closed (waiting at most `SHUTDOWN_TIMEOUT`, 2 s). It also ends a connection attempt,
-  a handshake or a reconnect wait at once, where before each ran its course first. Checked
-  on a Seestar S50: two connections established before the call, none after.
+  a handshake or a reconnect wait at once, where before each ran its course first, and
+  abandons a write in progress, so a telescope that has stopped reading cannot hold it up.
+  Checked on a Seestar S50: two connections established before the call, none after.
 
 ### Changed
 

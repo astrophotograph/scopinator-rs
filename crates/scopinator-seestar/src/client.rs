@@ -1061,9 +1061,9 @@ impl SeestarClient {
     /// [`SeestarError::Disconnected`]. A connection attempt or handshake
     /// in progress is abandoned. Calling it again does nothing.
     ///
-    /// The wait is bounded ([`SHUTDOWN_TIMEOUT`]): a write stuck against a
-    /// telescope that has stopped reading is left behind, and its socket
-    /// closes when the write gives up.
+    /// A write in progress is abandoned too, so a telescope that has stopped
+    /// reading cannot hold this up. The wait is bounded all the same
+    /// ([`SHUTDOWN_TIMEOUT`]).
     ///
     /// Dropping the client gives the same signal without the wait.
     pub async fn shutdown(&self) {

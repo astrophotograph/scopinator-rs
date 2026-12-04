@@ -211,6 +211,9 @@ enum ServerAction {
     SendFragment(String),
     /// Close the current connection (EOF to the client).
     Drop,
+    /// Stop (`false`) or resume (`true`) reading from the client, keeping
+    /// the connection up.
+    Reading(bool),
 }
 
 struct Shared {
@@ -604,6 +607,18 @@ impl FakeSeestar {
             .send(ServerAction::SendFragment(fragment.to_string()));
     }
 
+    /// Stop reading what the client sends, with the connection kept up: a
+    /// telescope that has hung. Once the socket's buffers are full the
+    /// client's writes no longer complete. [`Self::resume_reading`] undoes it.
+    pub fn stop_reading(&self) {
+        let _ = self.shared.actions.send(ServerAction::Reading(false));
+    }
+
+    /// Read again after [`Self::stop_reading`].
+    pub fn resume_reading(&self) {
+        let _ = self.shared.actions.send(ServerAction::Reading(true));
+    }
+
     /// Force-drop the current connection (to test disconnect/reconnect).
     pub fn drop_connection(&self) {
         let _ = self.shared.actions.send(ServerAction::Drop);
@@ -734,10 +749,11 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
         scopinator_seestar::rpc1::Opener,
     )> = None;
 
+    let mut reading = true;
     loop {
         line.clear();
         tokio::select! {
-            res = reader.read_line(&mut line) => {
+            res = reader.read_line(&mut line), if reading => {
                 match res {
                     Ok(0) | Err(_) => return,
                     Ok(_) => {
@@ -869,6 +885,7 @@ async fn serve_control(stream: TcpStream, shared: Arc<Shared>) {
                         if write_half.write_all(s.as_bytes()).await.is_err() { return; }
                     }
                     Ok(ServerAction::Drop) => return,
+                    Ok(ServerAction::Reading(on)) => reading = on,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return,
                 }

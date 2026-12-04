@@ -966,6 +966,112 @@ async fn shutdown_closes_the_socket_and_stops_reconnects() {
     assert!(!client.is_control_connected());
 }
 
+/// Wait, in real time, for the fake to see its control connection end.
+async fn closed_at_the_telescope(fake: &FakeSeestar) -> bool {
+    for _ in 0..2500 {
+        if fake.active_control_connections() == 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    false
+}
+
+// A shutdown while the handshake waits for the telescope's answer: the
+// telescope here takes the challenge request and never replies. The
+// handshake is abandoned where it stands, not left to run out its own
+// timeouts, and the socket is closed.
+#[tokio::test]
+async fn shutdown_during_the_handshake_abandons_it_and_closes_the_socket() {
+    let fake = FakeSeestar::start().await;
+    fake.silent_on("get_verify_str");
+    let client = SeestarClient::connect_with_ports(LOCALHOST, fake.control_addr, fake.imaging_addr)
+        .await
+        .expect("connect");
+
+    // Until the telescope has the challenge request and the client waits.
+    let mut asked = false;
+    for _ in 0..1000 {
+        if fake
+            .received_all()
+            .iter()
+            .any(|msg| msg["method"] == "get_verify_str")
+        {
+            asked = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(asked, "the handshake never started");
+    assert!(!client.is_control_connected());
+    assert_eq!(fake.active_control_connections(), 1);
+
+    let started = std::time::Instant::now();
+    client.shutdown().await;
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(500),
+        "shutdown waited {took:?} for the handshake"
+    );
+    assert!(
+        closed_at_the_telescope(&fake).await,
+        "the socket was still open after shutdown"
+    );
+
+    // And nothing connects again.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(fake.connection_count(), 1, "reconnected after shutdown");
+}
+
+// A telescope that has hung: the connection is up but it reads nothing, so
+// once the socket's buffers are full the client's write does not end. A
+// shutdown must not wait for it. The callers are answered, and the socket
+// is closed (which the telescope sees when it reads again).
+#[tokio::test]
+async fn shutdown_is_not_held_up_by_a_telescope_that_has_stopped_reading() {
+    let fake = FakeSeestar::start().await;
+    let client = std::sync::Arc::new(connect(&fake).await);
+    fake.stop_reading();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Far more than the two ends' socket buffers hold.
+    let big = "x".repeat(1 << 20);
+    let calls: Vec<_> = (0..48)
+        .map(|_| {
+            let client = std::sync::Arc::clone(&client);
+            let params = json!({ "blob": big });
+            tokio::spawn(async move { client.send_raw("set_setting", Some(params)).await })
+        })
+        .collect();
+    // Time for the writer to fill the buffers and stick.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(client.is_control_connected());
+
+    let started = std::time::Instant::now();
+    client.shutdown().await;
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_millis(500),
+        "shutdown waited {took:?} for a write that cannot end"
+    );
+    assert!(!client.is_control_connected());
+
+    // Nobody is left to wait out a response timeout.
+    for call in calls {
+        let outcome = tokio::time::timeout(Duration::from_secs(2), call)
+            .await
+            .expect("a caller was left waiting after shutdown")
+            .expect("the call panicked");
+        assert!(outcome.is_err(), "a call succeeded: {outcome:?}");
+    }
+
+    fake.resume_reading();
+    assert!(
+        closed_at_the_telescope(&fake).await,
+        "the socket was still open after shutdown"
+    );
+}
+
 // Python TestRead::test_read_strips_whitespace: readuntil returns
 // b"  hello  \r\n" and the caller sees "hello". Rust's reader_task trims each
 // line before parsing; pin that a whitespace-padded event line still delivers.

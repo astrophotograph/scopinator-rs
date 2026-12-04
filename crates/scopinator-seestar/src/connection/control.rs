@@ -485,28 +485,38 @@ async fn run_connected(
     };
 
     // Heartbeat: framed by the connection's wire profile like any command.
+    let mut stop = shutdown.clone();
     let hb_handle = tokio::spawn(heartbeat_task(write_tx, shutdown, Arc::clone(&state), mode));
 
-    // Wait for either task to finish.
+    // Wait for either task to finish, or for a shutdown.
+    //
+    // Whichever comes first, both tasks are stopped and waited for before
+    // this returns, for two reasons. Each holds half of the socket, so it
+    // closes only when both are gone: a reader left behind keeps the
+    // connection open for as long as the telescope does. And the caller
+    // flushes the pending requests next, by which time the writer must be
+    // gone: it can still pick a request off the queue and register it, and
+    // one registered after the flush is answered by nothing but its
+    // caller's timeout (the loom model in `registry.rs`). Stopped while
+    // writing, its request is already registered, and the flush answers it.
+    //
+    // The shutdown is watched here, and not left to the writer alone,
+    // because the writer cannot see it while it is in a write, and a write
+    // to a telescope that has stopped reading does not end.
+    // (A finished task's handle must not be awaited a second time.)
+    let (mut writer_done, mut reader_done) = (false, false);
     tokio::select! {
-        _ = &mut writer_handle => {
-            // The writer ends first at a shutdown or a failed write. The
-            // reader holds the other half of the socket and would keep the
-            // connection open for as long as the telescope does; stopped
-            // here, both halves are gone and the socket closes.
-            reader_handle.abort();
-            let _ = (&mut reader_handle).await;
-        },
-        _ = &mut reader_handle => {
-            // The caller flushes the pending requests next, and the writer
-            // must be gone by then: it can still pick a request off the
-            // queue and register it, and one registered after the flush is
-            // answered by nothing but its caller's timeout (the loom model
-            // in `registry.rs`). Stopped while writing, its request is
-            // already registered, and the flush answers it.
-            writer_handle.abort();
-            let _ = writer_handle.await;
-        }
+        _ = &mut writer_handle => writer_done = true,
+        _ = &mut reader_handle => reader_done = true,
+        () = reconnect::stopped(&mut stop) => {}
+    }
+    if !writer_done {
+        writer_handle.abort();
+        let _ = writer_handle.await;
+    }
+    if !reader_done {
+        reader_handle.abort();
+        let _ = reader_handle.await;
     }
 
     hb_handle.abort();
