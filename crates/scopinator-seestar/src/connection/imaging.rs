@@ -4,13 +4,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{debug, error, info, trace, warn};
 
+use crate::client::{RECEIVE_TIMEOUT, WRITE_TIMEOUT};
 use crate::command::ImagingCommand;
 use crate::connection::reconnect::{self, ReconnectPolicy};
+use crate::connection::stall::{self, QuietLimit};
 use crate::error::SeestarError;
 use crate::protocol::frame::{FrameHeader, HEADER_SIZE, MAX_PAYLOAD_SIZE, PayloadKind};
 use scopinator_types::FrameKind;
@@ -190,6 +192,8 @@ async fn run_imaging_connected(
     cmd_rx: &mut mpsc::Receiver<Vec<u8>>,
 ) {
     let (read_half, mut write_half) = tokio::io::split(stream);
+    // A telescope that goes quiet is taken for dead: see `RECEIVE_TIMEOUT`.
+    let read_half = QuietLimit::new(read_half, RECEIVE_TIMEOUT);
 
     let reader_handle = tokio::spawn({
         let frame_tx = frame_tx.clone();
@@ -207,8 +211,10 @@ async fn run_imaging_connected(
                 let mut msg = ImagingCommand::TestConnection.serialize(u64::from(request_id::HEARTBEAT));
                 msg.extend_from_slice(b"\r\n");
                 // A write to a telescope that has stopped reading does
-                // not end, so a shutdown must be able to interrupt it.
-                match reconnect::unless_stopped(&mut shutdown, write_half.write_all(&msg)).await {
+                // not end, so a shutdown must be able to interrupt it, and
+                // it is given up after `WRITE_TIMEOUT`.
+                let write = stall::write_within(&mut write_half, &msg, WRITE_TIMEOUT);
+                match reconnect::unless_stopped(&mut shutdown, write).await {
                     Some(Ok(())) => {}
                     Some(Err(e)) => {
                         debug!("imaging heartbeat write error: {e}");
@@ -218,7 +224,8 @@ async fn run_imaging_connected(
                 }
             }
             Some(cmd) = cmd_rx.recv() => {
-                match reconnect::unless_stopped(&mut shutdown, write_half.write_all(&cmd)).await {
+                let write = stall::write_within(&mut write_half, &cmd, WRITE_TIMEOUT);
+                match reconnect::unless_stopped(&mut shutdown, write).await {
                     Some(Ok(())) => {}
                     Some(Err(e)) => {
                         debug!("imaging cmd write error: {e}");
@@ -240,7 +247,7 @@ async fn run_imaging_connected(
 
 /// Reader loop: read frames until EOF, error, or shutdown.
 async fn reader_loop(
-    mut read_half: tokio::io::ReadHalf<TcpStream>,
+    mut read_half: QuietLimit<tokio::io::ReadHalf<TcpStream>>,
     frame_tx: broadcast::Sender<Arc<ImageFrame>>,
     mut shutdown: watch::Receiver<bool>,
 ) {

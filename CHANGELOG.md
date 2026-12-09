@@ -5,6 +5,17 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 
 ## [Unreleased]
 
+### Fixed
+
+- A Seestar that hung, or dropped off the network without closing its sockets, was never
+  noticed: the client stayed "connected", every command ran out its response timeout, and no
+  reconnect was tried. A connection on which the telescope has sent something and then sends
+  nothing for `RECEIVE_TIMEOUT` (30 s; it answers a heartbeat every 5 s) is now closed and
+  opened again, as is one where a write waits longer than `WRITE_TIMEOUT` (10 s). Both the
+  control and the imaging connection do this. Commands waiting for a reply fail with
+  `Disconnected` when it happens. A connection on which the telescope has never sent anything
+  is left as it was. Tested against a simulated telescope only.
+
 ## [0.10.1] - 2026-12-03
 
 ### Fixed

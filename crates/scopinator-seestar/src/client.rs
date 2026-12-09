@@ -209,6 +209,25 @@ pub const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long [`SeestarClient::shutdown`] waits for the connections to close.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// How long a connection may go without receiving anything, once the
+/// telescope has sent something on it, before it is taken for dead, closed
+/// and opened again.
+///
+/// A telescope answers the heartbeat sent every 5 seconds on each
+/// connection, so a healthy one is never quiet for this long. One that hangs
+/// or drops off the network without closing its sockets is: this is what
+/// notices it. Commands waiting for a reply then fail with
+/// [`SeestarError::Disconnected`], and
+/// [`SeestarClient::is_control_connected`] (or
+/// [`is_imaging_connected`](SeestarClient::is_imaging_connected)) is false
+/// until the reconnect succeeds.
+pub const RECEIVE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long one write to the telescope may wait before the connection is
+/// taken for dead, closed and opened again. A write waits only when the
+/// telescope has stopped taking data.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// `id` used for client-issued imaging-port commands. The device echoes its
 /// low byte in every reply header, and stream frames repeat the id of
 /// `begin_streaming`.

@@ -3,17 +3,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tracing::{debug, error, info, trace, warn};
 
 use crate::auth::{InteropKey, Verification};
-use crate::client::ClockSync;
+use crate::client::{ClockSync, RECEIVE_TIMEOUT, WRITE_TIMEOUT};
 use crate::command::Command;
 use crate::command::serialize::WireProfile;
 use crate::connection::reconnect::{self, ReconnectPolicy};
 use crate::connection::registry::Registry;
+use crate::connection::stall::{self, QuietLimit};
 use crate::error::SeestarError;
 use crate::event::SeestarEvent;
 use crate::protocol::json_rpc::{self, INITIAL_COMMAND_ID, MAX_LINE_BYTES};
@@ -221,24 +222,26 @@ struct Outbound {
 }
 
 impl Outbound {
-    /// Send one wire line (a JSON message with its line break).
+    /// Send one wire line (a JSON message with its line break). Fails
+    /// after [`WRITE_TIMEOUT`] if the telescope does not take it.
     async fn send(&mut self, line: &str) -> std::io::Result<()> {
         match &mut self.sealer {
-            None => self.half.write_all(line.as_bytes()).await,
+            None => stall::write_within(&mut self.half, line.as_bytes(), WRITE_TIMEOUT).await,
             Some(sealer) => {
                 let record = sealer
                     .seal(line.trim_end_matches(['\r', '\n']))
                     .map_err(std::io::Error::other)?;
-                self.half.write_all(record.as_bytes()).await
+                stall::write_within(&mut self.half, record.as_bytes(), WRITE_TIMEOUT).await
             }
         }
     }
 }
 
 /// The read side of one connection: the socket's buffered reader and, on an
-/// encrypted connection, what opens its records.
+/// encrypted connection, what opens its records. A read fails once the
+/// telescope has been quiet for [`RECEIVE_TIMEOUT`].
 struct Inbound {
-    reader: BufReader<tokio::io::ReadHalf<TcpStream>>,
+    reader: BufReader<QuietLimit<tokio::io::ReadHalf<TcpStream>>>,
     opener: Option<crate::rpc1::Opener>,
 }
 
@@ -297,7 +300,7 @@ pub(crate) async fn run(
                 // One buffered reader for the socket's lifetime: bytes it
                 // buffers during negotiation belong to the reader task.
                 let (read_half, mut write_half) = tokio::io::split(stream);
-                let mut reader = BufReader::new(read_half);
+                let mut reader = BufReader::new(QuietLimit::new(read_half, RECEIVE_TIMEOUT));
 
                 // Negotiate before advertising the connection as ready. An
                 // unverified socket silently consumes requests.
@@ -590,6 +593,10 @@ async fn reader_task(
                     trace!("unclassified message: {trimmed}");
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                warn!("control connection stalled: {e}; closing it");
+                return;
+            }
             Err(e) => {
                 error!("read error on control connection: {e}");
                 return;
@@ -871,6 +878,8 @@ mod timeout_interplay_tests {
     struct Conn {
         accepted_at: Instant,
         lines: mpsc::UnboundedReceiver<String>,
+        /// Lines for the telescope end to send to the client.
+        say: mpsc::UnboundedSender<String>,
         /// Dropping/sending closes the server end of the socket.
         close: Option<oneshot::Sender<()>>,
     }
@@ -902,7 +911,9 @@ mod timeout_interplay_tests {
                 let accepted_at = Instant::now();
                 let (line_tx, lines) = mpsc::unbounded_channel();
                 let (close_tx, mut close_rx) = oneshot::channel::<()>();
+                let (say, mut said) = mpsc::unbounded_channel::<String>();
                 tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
                     let mut reader = BufReader::new(stream);
                     loop {
                         let mut s = String::new();
@@ -911,6 +922,11 @@ mod timeout_interplay_tests {
                                 Ok(0) | Err(_) => break,
                                 Ok(_) => { let _ = line_tx.send(s); }
                             },
+                            Some(line) = said.recv() => {
+                                if reader.get_mut().write_all(line.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                            }
                             _ = &mut close_rx => break,
                         }
                     }
@@ -919,6 +935,7 @@ mod timeout_interplay_tests {
                 let _ = conn_tx.send(Conn {
                     accepted_at,
                     lines,
+                    say,
                     close: Some(close_tx),
                 });
             }
@@ -1028,6 +1045,59 @@ mod timeout_interplay_tests {
         let hb2 = c2.lines.try_recv().expect("heartbeat on new connection");
         assert!(hb2.contains("pi_get_time"));
         assert!(c2.lines.try_recv().is_err());
+
+        c2.close();
+        h.stop().await;
+    }
+
+    // A telescope that hangs with its socket open. Pinned: once it has sent
+    // anything, RECEIVE_TIMEOUT of silence from it ends the connection, and
+    // the loop reconnects after the 1 s policy backoff. The limit counts
+    // from the last line received, and a telescope that has never sent
+    // anything (the legacy case these tests otherwise use) is left alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_telescope_that_goes_quiet_is_reconnected_to() {
+        let mut h = start(None).await;
+        let c1 = h.next_conn(Duration::from_secs(1)).await;
+        run_for(crate::auth::PROBE_TIMEOUT + Duration::from_millis(50)).await;
+        assert!(h.connected.load(Ordering::Acquire));
+
+        // Never heard from: no limit applies, however long it lasts.
+        run_for(RECEIVE_TIMEOUT + Duration::from_secs(10)).await;
+        assert!(h.connected.load(Ordering::Acquire));
+        assert!(
+            h.conns.try_recv().is_err(),
+            "reconnected to a silent legacy device"
+        );
+
+        // It answers a heartbeat, then another 20 s later, then hangs.
+        let reply = r#"{"jsonrpc":"2.0","method":"pi_get_time","result":{},"code":0,"id":1}"#;
+        c1.say.send(format!("{reply}\r\n")).unwrap();
+        run_for(Duration::from_secs(20)).await;
+        c1.say.send(format!("{reply}\r\n")).unwrap();
+        run_for(Duration::from_millis(100)).await;
+        let last_heard = Instant::now() - Duration::from_millis(100);
+
+        // Still up just short of the limit, which counts from the second
+        // reply: this is 49.5 s after the first.
+        run_for(RECEIVE_TIMEOUT - Duration::from_millis(600)).await;
+        assert!(h.connected.load(Ordering::Acquire));
+        assert!(h.conns.try_recv().is_err(), "reconnected before the limit");
+
+        let mut c2 = h.next_conn(Duration::from_secs(5)).await;
+        let quiet = c2.accepted_at - last_heard;
+        let expected = RECEIVE_TIMEOUT + Duration::from_secs(1);
+        assert!(
+            quiet >= expected - TOL && quiet <= expected + TOL,
+            "reconnected {quiet:?} after the last reply"
+        );
+        // The first connection was closed from this end, not left behind:
+        // its telescope side reaches the end of the stream.
+        let end = Instant::now() + Duration::from_secs(1);
+        while !c1.lines.is_closed() {
+            assert!(Instant::now() < end, "the stalled connection was left open");
+            step().await;
+        }
 
         c2.close();
         h.stop().await;
