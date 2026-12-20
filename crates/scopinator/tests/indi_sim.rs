@@ -195,12 +195,20 @@ async fn the_mount_slews_syncs_moves_and_parks() {
         arrived.dec.as_degrees() - of_date.dec.as_degrees()
     );
     assert!(off < 1.0, "{off} arcmin from the target of date");
-    // Not the J2000 numbers taken as of date: that would be this far off.
+    // Not the J2000 numbers taken as of date: the mount is nearer the
+    // translated position than the untranslated one. How far apart the two
+    // are depends on the target's right ascension, which follows the hour
+    // the test runs at: at +60 degrees in the 2020s, between 2.6 arcmin
+    // (near 18 h) and 18 arcmin (near 6 h), so with the mount within 1 arcmin
+    // of the first it is always farther from the second.
     let untranslated = separation_arcmin(
         arrived,
         Coordinates::with_epoch(target.ra, target.dec, Epoch::JNow),
     );
-    assert!(untranslated > 5.0, "{untranslated} arcmin");
+    assert!(
+        untranslated > off,
+        "{untranslated} arcmin from the untranslated position, {off} from the translated one"
+    );
     assert!(mount.is_tracking().await.unwrap(), "tracking after a slew");
     assert_eq!(
         mount.get_mount_status().await.unwrap().slew_state,
