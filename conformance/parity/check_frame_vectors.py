@@ -3,7 +3,7 @@
 The decoder is ``struct.unpack`` over the header layout documented in
 zmerlynn/seestar-spec (``spec/media/image-sockets.md``, "Reply framing"). It
 shares no code with the Rust parser in
-``crates/scopinator-seestar/src/protocol/frame.rs``, whose unit test reads the
+``crates/scopinator-zwo/src/frame.rs``, whose unit test reads the
 same vector file. Standard library only. Exit 0 on success.
 
 Run: python3 conformance/parity/check_frame_vectors.py

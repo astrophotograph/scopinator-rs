@@ -1,0 +1,24 @@
+[package]
+name = "scopinator-zwo"
+version = "0.10.1"
+description = "Wire-level pieces shared by ZWO devices (Seestar, ASIAIR)"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+# The loom model of the request registry (`just loom`). Its own cfg and not
+# `loom`, which tokio reads too.
+[target.'cfg(scopinator_loom)'.dev-dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(scopinator_loom)'] }

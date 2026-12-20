@@ -773,7 +773,7 @@ dependencies = [
 
 [[package]]
 name = "scopinator-indi"
-version = "0.9.0"
+version = "0.10.1"
 dependencies = [
  "base64",
  "quick-xml",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "scopinator-seestar"
-version = "0.9.0"
+version = "0.10.1"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -793,6 +793,7 @@ dependencies = [
  "hkdf",
  "rsa",
  "scopinator-types",
+ "scopinator-zwo",
  "serde",
  "serde_json",
  "sha1",
@@ -806,12 +807,21 @@ dependencies = [
 
 [[package]]
 name = "scopinator-types"
-version = "0.9.0"
+version = "0.10.1"
 dependencies = [
  "bytes",
  "chrono",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "scopinator-zwo"
+version = "0.10.1"
+dependencies = [
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

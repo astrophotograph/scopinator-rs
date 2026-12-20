@@ -12,7 +12,7 @@ Forge task: "Add ReconnectPolicy parity spec test" (Scopinator). Compared by han
 2026-11-08 against `pyscopinator/src/scopinator/seestar/connection.py`, because the
 foreman worker that wrote the spec test could not read the sibling checkout.
 
-## Rust (`crates/scopinator-seestar/src/connection/reconnect.rs`)
+## Rust (`crates/scopinator-zwo/src/reconnect.rs`)
 
 - Series: 1, 2, 4, 8, 16, 32, 60, 60, … seconds (doubling, capped at `max_backoff` = 60 s).
 - Reset to 1 s on a successful connection.

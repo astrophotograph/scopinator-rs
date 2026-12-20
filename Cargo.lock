@@ -1702,11 +1702,11 @@ dependencies = [
  "base64",
  "bytes",
  "hkdf",
- "loom",
  "proptest",
  "rand 0.8.5",
  "rsa",
  "scopinator-types",
+ "scopinator-zwo",
  "serde",
  "serde_json",
  "sha1",
@@ -1729,6 +1729,17 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "scopinator-zwo"
+version = "0.10.1"
+dependencies = [
+ "loom",
+ "proptest",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

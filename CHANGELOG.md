@@ -5,6 +5,17 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 
 ## [Unreleased]
 
+### Added
+
+- New crate `scopinator-zwo`: the wire-level code that a Seestar shares with other ZWO
+  devices, moved out of `scopinator-seestar` so that an ASIAIR backend can use it without
+  depending on the Seestar crate. It holds the 80-byte image-socket header (`frame`), the
+  JSON-line helpers and `MAX_LINE_BYTES` (`json_rpc`), `Registry`, `ReconnectPolicy` and the
+  stall limits (`stall`). `scopinator-seestar` re-exports all of it under the paths it had
+  (`protocol::frame`, `protocol::json_rpc`, `connection::registry`, `connection::reconnect`),
+  so nothing in its API has moved. When releasing, publish `scopinator-zwo` before
+  `scopinator-seestar`.
+
 ### Fixed
 
 - A Seestar that hung, or dropped off the network without closing its sockets, was never

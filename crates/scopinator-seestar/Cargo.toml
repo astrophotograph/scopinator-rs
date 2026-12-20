@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 scopinator-types.workspace = true
+scopinator-zwo.workspace = true
 aes-gcm = "0.10"
 base64 = "0.22"
 bytes.workspace = true
@@ -28,11 +29,3 @@ rand = "0.8"
 proptest.workspace = true
 arbitrary.workspace = true
 tokio-test.workspace = true
-
-# The loom model of the request lifecycle (`just loom`). Its own cfg and not
-# `loom`, which tokio reads too.
-[target.'cfg(scopinator_loom)'.dev-dependencies]
-loom = "0.7"
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(scopinator_loom)'] }

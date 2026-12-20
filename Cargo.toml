@@ -9,6 +9,7 @@ repository = "https://github.com/astrophotograph/scopinator-rs"
 
 [workspace.dependencies]
 scopinator-types = { version = "0.10.1", path = "crates/scopinator-types" }
+scopinator-zwo = { version = "0.10.1", path = "crates/scopinator-zwo" }
 scopinator-seestar = { version = "0.10.1", path = "crates/scopinator-seestar" }
 scopinator-alpaca = { version = "0.10.1", path = "crates/scopinator-alpaca" }
 scopinator-indi = { version = "0.10.1", path = "crates/scopinator-indi" }

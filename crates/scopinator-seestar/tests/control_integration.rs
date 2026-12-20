@@ -119,7 +119,7 @@
 //! - TestReconnectWithBackoff::test_reboot_detection_after_3_attempts: reboot
 //!   detection is a Python-only feature (see
 //!   docs/bugs/reconnect-backoff-parity.md); Rust's failure counter and backoff
-//!   schedule are pinned in `src/connection/reconnect.rs` tests.
+//!   schedule are pinned in the `scopinator_zwo::reconnect` tests.
 //!
 //! **Supplementary** (no Python original):
 //!

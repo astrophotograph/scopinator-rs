@@ -500,7 +500,7 @@ async fn run_connected(
     // flushes the pending requests next, by which time the writer must be
     // gone: it can still pick a request off the queue and register it, and
     // one registered after the flush is answered by nothing but its
-    // caller's timeout (the loom model in `registry.rs`). Stopped while
+    // caller's timeout (the loom model in `scopinator_zwo::registry`). Stopped while
     // writing, its request is already registered, and the flush answers it.
     //
     // The shutdown is watched here, and not left to the writer alone,

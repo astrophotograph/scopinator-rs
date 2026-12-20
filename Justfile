@@ -29,11 +29,11 @@ ci: fmt-check lint test doc parity-golden
 
 # --- Model checking (loom). Not part of `ci`. ---
 
-# Every interleaving of the Seestar request lifecycle: the real `Registry`
+# Every interleaving of the request lifecycle: the real `Registry`
 # under a model of the control connection's tasks. Built into its own target
 # directory, since the cfg rebuilds everything.
 loom:
-    RUSTFLAGS="--cfg scopinator_loom" cargo test -p scopinator-seestar --lib --release --target-dir target/loom loom_model
+    RUSTFLAGS="--cfg scopinator_loom" cargo test -p scopinator-zwo --lib --release --target-dir target/loom loom_model
 
 # --- Alpaca backend against the ASCOM simulators. ---
 
