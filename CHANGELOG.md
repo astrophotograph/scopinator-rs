@@ -28,6 +28,14 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   idle (the ASIAIR hangs up after about 15 s); and when the socket closes or goes quiet it
   fails the requests that were waiting with `Disconnected` and reconnects, verifying again.
   A key refused on a reconnect ends the attempts. Tested against the fake only.
+- `scopinator-asiair::connection::ImageConnection`: the ASIAIR's image socket (4800).
+  `current_image` fetches the frame the device holds as an `AirFrame`: the header and the
+  members of the zip archive, by name, not decoded (what the image file is has yet to be
+  captured from a device). `there is no image now` is `AsiairError::NoImage`. A
+  `test_connection` heartbeat keeps the socket from being reset; a request that times out
+  closes and reopens the socket, since a late reply cannot be told from the next one;
+  `AirFrame::content_digest` tells two frames apart by their contents. Tested against the
+  fake only.
 
 ### Changed
 

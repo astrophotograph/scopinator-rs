@@ -1667,6 +1667,7 @@ name = "scopinator-asiair"
 version = "0.10.1"
 dependencies = [
  "base64",
+ "bytes",
  "rand 0.8.5",
  "rsa",
  "scopinator-zwo",
@@ -1676,6 +1677,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "zip",
 ]
 
 [[package]]

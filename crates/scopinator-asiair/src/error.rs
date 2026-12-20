@@ -34,6 +34,22 @@ pub enum AsiairError {
     #[error("not connected to the ASIAIR")]
     Disconnected,
 
+    /// The image service has no frame to give: its reply was the text
+    /// `there is no image now`. That is the answer before the first
+    /// exposure, and also, for as long as it lasts, after a capture was
+    /// abandoned without `stop_exposure`.
+    #[error("the ASIAIR has no image now (send stop_exposure if a capture was abandoned)")]
+    NoImage,
+
+    /// The image service answered a request with some other error text.
+    #[error("the ASIAIR refused the image request: {0}")]
+    ImageRequest(String),
+
+    /// What the image service sent is not usable: a bad header, a payload
+    /// over the size limit, an archive that does not open.
+    #[error("unusable reply from the ASIAIR's image service: {0}")]
+    ImagePayload(String),
+
     /// The ASIAIR sent a line longer than a message can be.
     #[error("the ASIAIR sent a line of more than {limit} bytes")]
     LineTooLong { limit: usize },

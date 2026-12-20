@@ -235,6 +235,15 @@ impl FakeAir {
         self
     }
 
+    /// Send bytes, as they are, to every client now connected to a service:
+    /// a frame nobody asked for, on the image service.
+    pub fn send_raw(&self, service: Service, bytes: Vec<u8>) -> &Self {
+        self.state(service)
+            .clients
+            .retain(|_, client| client.send(ToClient::Send(bytes.clone())).is_ok());
+        self
+    }
+
     /// Answer `method` on the image service with a frame: `header`, with the
     /// payload's length and the request's id filled in, then `payload`.
     pub fn set_image(&self, method: &str, header: ImageHeader, payload: Vec<u8>) -> &Self {
@@ -345,6 +354,9 @@ fn handle(
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
 
     if service == Service::Image {
+        if matches!(state.answers.get(method), Some(Answer::Silence)) {
+            return None;
+        }
         let (header, payload) = match state.images.get(method) {
             Some(image) => image.clone(),
             None if method == "test_connection" => {
