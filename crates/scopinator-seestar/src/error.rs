@@ -73,6 +73,12 @@ pub enum SeestarError {
     InteropKeyLoad(String),
 }
 
+impl From<scopinator_zwo::key::KeyError> for SeestarError {
+    fn from(error: scopinator_zwo::key::KeyError) -> Self {
+        Self::InteropKeyLoad(error.0)
+    }
+}
+
 /// Defines [`ErrorCode`]: the device's numeric error codes, by name.
 macro_rules! error_codes {
     ($( $(#[$meta:meta])* $variant:ident = $code:literal, )*) => {

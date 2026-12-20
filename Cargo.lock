@@ -1735,9 +1735,16 @@ dependencies = [
 name = "scopinator-zwo"
 version = "0.10.1"
 dependencies = [
+ "base64",
  "loom",
  "proptest",
+ "rand 0.8.5",
+ "rsa",
  "serde_json",
+ "sha1",
+ "sha2",
+ "signature",
+ "thiserror",
  "tokio",
  "tracing",
 ]

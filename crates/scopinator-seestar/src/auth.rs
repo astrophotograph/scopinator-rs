@@ -27,14 +27,10 @@
 //! The legality of key use varies by jurisdiction. You are solely responsible for ensuring
 //! compliance with the laws of your region.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use rsa::RsaPrivateKey;
-use rsa::pkcs1v15::SigningKey;
-use sha1::Sha1;
-use signature::{SignatureEncoding, Signer};
+pub use scopinator_zwo::key::InteropKey;
+use scopinator_zwo::key::sign_challenge;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::{debug, info, warn};
 
@@ -90,75 +86,6 @@ pub struct Negotiated {
     /// that sends anything else in plain text. Never true without a
     /// session.
     pub encrypt_messages: bool,
-}
-
-/// A loaded RSA signing key, ready to produce challenge signatures.
-///
-/// Constructed from a PEM file via [`InteropKey::from_pem`]. Cheap to clone
-/// (the inner key is `Arc`-wrapped).
-#[derive(Clone)]
-pub struct InteropKey(Arc<KeyPair>);
-
-/// The key as the two things it is used for.
-struct KeyPair {
-    /// Signs the challenge of `verify_client`.
-    signing: SigningKey<Sha1>,
-    /// Unwraps the session secret of firmware 10.03's key envelope.
-    private: RsaPrivateKey,
-}
-
-impl std::fmt::Debug for InteropKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InteropKey").finish_non_exhaustive()
-    }
-}
-
-impl InteropKey {
-    /// Load an RSA private key from a PEM string.
-    ///
-    /// Detects format by header:
-    /// - `BEGIN PRIVATE KEY`     → PKCS#8  (standard output of `openssl genpkey`)
-    /// - `BEGIN RSA PRIVATE KEY` → PKCS#1  (output of legacy `openssl genrsa`)
-    ///
-    /// Returns `SeestarError::InteropKeyLoad` with a descriptive message on failure.
-    pub fn from_pem(pem: &str) -> Result<Self, SeestarError> {
-        let private_key = if pem.contains("BEGIN ENCRYPTED PRIVATE KEY") {
-            // Encrypted PKCS#8 — password-protected keys are not supported.
-            return Err(SeestarError::InteropKeyLoad(
-                "encrypted PEM keys are not supported — \
-                 use an unencrypted key (remove the passphrase with \
-                 `openssl pkcs8 -in enc.pem -out plain.pem`)"
-                    .to_string(),
-            ));
-        } else if pem.contains("BEGIN PRIVATE KEY") {
-            // PKCS#8 unencrypted
-            use rsa::pkcs8::DecodePrivateKey;
-            RsaPrivateKey::from_pkcs8_pem(pem)
-                .map_err(|e| SeestarError::InteropKeyLoad(format!("PKCS#8 parse failed: {e}")))?
-        } else if pem.contains("BEGIN RSA PRIVATE KEY") {
-            // PKCS#1 (traditional RSA key)
-            use rsa::pkcs1::DecodeRsaPrivateKey;
-            RsaPrivateKey::from_pkcs1_pem(pem)
-                .map_err(|e| SeestarError::InteropKeyLoad(format!("PKCS#1 parse failed: {e}")))?
-        } else {
-            return Err(SeestarError::InteropKeyLoad(
-                "unrecognized PEM header — expected 'BEGIN PRIVATE KEY' (PKCS#8) \
-                 or 'BEGIN RSA PRIVATE KEY' (PKCS#1)"
-                    .to_string(),
-            ));
-        };
-
-        let signing = SigningKey::<Sha1>::new(private_key.clone());
-        Ok(Self(Arc::new(KeyPair {
-            signing,
-            private: private_key,
-        })))
-    }
-
-    /// The private key, for unwrapping a key envelope.
-    pub(crate) fn private_key(&self) -> &RsaPrivateKey {
-        &self.0.private
-    }
 }
 
 /// Negotiate verification on a freshly connected control socket.
@@ -470,12 +397,6 @@ fn extract_challenge(msg: &serde_json::Value) -> Result<String, SeestarError> {
     Ok(challenge.to_string())
 }
 
-/// Sign the challenge string with RSA-PKCS1v15-SHA1, return base64.
-fn sign_challenge(key: &InteropKey, challenge: &str) -> String {
-    let sig: rsa::pkcs1v15::Signature = key.0.signing.sign(challenge.as_bytes());
-    BASE64.encode(sig.to_bytes())
-}
-
 /// Check that `verify_client` was accepted (code == 0).
 ///
 /// Only the code is checked: firmware 9.31 and earlier reply `result: 0`,
@@ -502,11 +423,12 @@ fn check_verify_client(msg: &serde_json::Value) -> Result<(), SeestarError> {
 mod tests {
     use super::*;
 
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
     use rand::rngs::OsRng;
     use rsa::RsaPrivateKey;
-    use rsa::pkcs1::EncodeRsaPrivateKey;
     use rsa::pkcs1v15::VerifyingKey;
     use rsa::pkcs8::EncodePrivateKey;
+    use sha1::Sha1;
     use signature::Verifier;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
@@ -517,10 +439,10 @@ mod tests {
     }
 
     fn interop_key_from_private(private_key: &RsaPrivateKey) -> InteropKey {
-        InteropKey(Arc::new(KeyPair {
-            signing: SigningKey::<Sha1>::new(private_key.clone()),
-            private: private_key.clone(),
-        }))
+        let pem = private_key
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap();
+        InteropKey::from_pem(pem.as_str()).unwrap()
     }
 
     /// Run [`negotiate`] on a whole stream, as the control loop does.
@@ -582,73 +504,6 @@ mod tests {
     }
 
     const CHALLENGE_REPLY: &str = r#"{"id":$id,"code":0,"result":{"str":"challenge"}}"#;
-
-    // ── InteropKey::from_pem ──────────────────────────────────────────────────
-
-    #[test]
-    fn from_pem_pkcs8_roundtrip() {
-        let private_key = make_test_private_key();
-        let pem = private_key
-            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-            .unwrap();
-        assert!(InteropKey::from_pem(pem.as_str()).is_ok());
-    }
-
-    #[test]
-    fn from_pem_pkcs1_roundtrip() {
-        let private_key = make_test_private_key();
-        let pem = private_key
-            .to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
-            .unwrap();
-        assert!(InteropKey::from_pem(pem.as_str()).is_ok());
-    }
-
-    #[test]
-    fn from_pem_encrypted_pkcs8_rejected() {
-        // Encrypted PKCS#8 header must produce a clear error, not a cryptic parse failure.
-        let pem = "-----BEGIN ENCRYPTED PRIVATE KEY-----\ndGVzdA==\n-----END ENCRYPTED PRIVATE KEY-----\n";
-        let err = InteropKey::from_pem(pem).unwrap_err();
-        assert!(matches!(err, SeestarError::InteropKeyLoad(_)));
-        assert!(
-            err.to_string().contains("encrypted"),
-            "error should mention encryption"
-        );
-    }
-
-    #[test]
-    fn from_pem_unrecognized_header() {
-        let pem = "-----BEGIN EC PRIVATE KEY-----\ndGVzdA==\n-----END EC PRIVATE KEY-----\n";
-        assert!(matches!(
-            InteropKey::from_pem(pem),
-            Err(SeestarError::InteropKeyLoad(_))
-        ));
-    }
-
-    #[test]
-    fn from_pem_empty_input() {
-        assert!(matches!(
-            InteropKey::from_pem(""),
-            Err(SeestarError::InteropKeyLoad(_))
-        ));
-    }
-
-    #[test]
-    fn from_pem_malformed_pkcs8_body() {
-        let pem = "-----BEGIN PRIVATE KEY-----\nbm90YWtleQ==\n-----END PRIVATE KEY-----\n";
-        assert!(matches!(
-            InteropKey::from_pem(pem),
-            Err(SeestarError::InteropKeyLoad(_))
-        ));
-    }
-
-    #[test]
-    fn from_pem_malformed_pkcs1_body() {
-        let pem = "-----BEGIN RSA PRIVATE KEY-----\nbm90YWtleQ==\n-----END RSA PRIVATE KEY-----\n";
-        assert!(matches!(
-            InteropKey::from_pem(pem),
-            Err(SeestarError::InteropKeyLoad(_))
-        ));
-    }
 
     // ── extract_challenge ─────────────────────────────────────────────────────
 
@@ -780,72 +635,6 @@ mod tests {
     }
 
     // ── sign_challenge ────────────────────────────────────────────────────────
-
-    #[test]
-    fn sign_challenge_produces_verifiable_signature() {
-        let private_key = make_test_private_key();
-        let key = interop_key_from_private(&private_key);
-        let challenge = "test-challenge-string-42";
-
-        let sig_b64 = sign_challenge(&key, challenge);
-
-        // Must decode as valid base64.
-        let sig_bytes = BASE64.decode(&sig_b64).expect("base64 decode failed");
-
-        // Signature must verify against the corresponding public key.
-        let verifying_key = VerifyingKey::<Sha1>::new(private_key.to_public_key());
-        let sig = rsa::pkcs1v15::Signature::try_from(sig_bytes.as_slice())
-            .expect("signature decode failed");
-        verifying_key
-            .verify(challenge.as_bytes(), &sig)
-            .expect("signature verification failed");
-    }
-
-    #[test]
-    fn sign_challenge_empty_string() {
-        // Signing an empty challenge must not panic and must produce a verifiable sig.
-        let private_key = make_test_private_key();
-        let key = interop_key_from_private(&private_key);
-
-        let sig_b64 = sign_challenge(&key, "");
-        let sig_bytes = BASE64.decode(&sig_b64).unwrap();
-        let verifying_key = VerifyingKey::<Sha1>::new(private_key.to_public_key());
-        let sig = rsa::pkcs1v15::Signature::try_from(sig_bytes.as_slice()).unwrap();
-        verifying_key
-            .verify(b"", &sig)
-            .expect("empty-challenge sig must verify");
-    }
-
-    #[test]
-    fn sign_challenge_wrong_key_does_not_verify() {
-        // A signature from key A must not verify under key B.
-        let private_key_a = make_test_private_key();
-        let private_key_b = make_test_private_key();
-        let key_a = interop_key_from_private(&private_key_a);
-        let challenge = "some-challenge";
-
-        let sig_b64 = sign_challenge(&key_a, challenge);
-        let sig_bytes = BASE64.decode(&sig_b64).unwrap();
-
-        let verifying_key_b = VerifyingKey::<Sha1>::new(private_key_b.to_public_key());
-        let sig = rsa::pkcs1v15::Signature::try_from(sig_bytes.as_slice()).unwrap();
-        assert!(
-            verifying_key_b.verify(challenge.as_bytes(), &sig).is_err(),
-            "signature from key A must not verify under key B"
-        );
-    }
-
-    #[test]
-    fn sign_challenge_is_deterministic() {
-        // RSA-PKCS1v15 is deterministic: same key + same input = same output.
-        let private_key = make_test_private_key();
-        let key = interop_key_from_private(&private_key);
-        let challenge = "deterministic-test";
-
-        let sig1 = sign_challenge(&key, challenge);
-        let sig2 = sign_challenge(&key, challenge);
-        assert_eq!(sig1, sig2, "PKCS1v15 signing must be deterministic");
-    }
 
     // ── authenticate() integration tests ─────────────────────────────────────
     //

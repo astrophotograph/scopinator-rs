@@ -292,11 +292,9 @@ impl Session {
         let wrapped = BASE64
             .decode(data.trim())
             .map_err(|_| Rpc1Error::Envelope)?;
-        let padding = Oaep::new_with_label::<Sha256, _>(format!("{ENVELOPE_LABEL}{challenge}"));
         let secret = key
-            .private_key()
-            .decrypt(padding, &wrapped)
-            .map_err(|_| Rpc1Error::Envelope)?;
+            .unwrap_oaep_sha256(&format!("{ENVELOPE_LABEL}{challenge}"), &wrapped)
+            .ok_or(Rpc1Error::Envelope)?;
         let secret: [u8; SECRET_LEN] = secret.try_into().map_err(|_| Rpc1Error::Envelope)?;
         Ok(Self::from_secret(&secret, Side::Client))
     }

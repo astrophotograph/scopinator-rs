@@ -15,6 +15,18 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   (`protocol::frame`, `protocol::json_rpc`, `connection::registry`, `connection::reconnect`),
   so nothing in its API has moved. When releasing, publish `scopinator-zwo` before
   `scopinator-seestar`.
+- `scopinator-zwo::key`: `InteropKey` and `sign_challenge` (RSA PKCS#1 v1.5 over SHA-1, the
+  signature `verify_client` takes), moved out of `scopinator-seestar::auth`, which re-exports
+  `InteropKey`. The key also gains `unwrap_oaep_sha256`, which is what the Seestar crate uses
+  to open firmware 10.03's key envelope.
+
+### Changed
+
+- **Breaking, in type only:** `InteropKey::from_pem` returns `scopinator_zwo::key::KeyError`
+  where it returned `SeestarError::InteropKeyLoad`. The message is the same, and
+  `SeestarError` implements `From<KeyError>`, so a `?` in a function that returns
+  `SeestarError` (or a boxed or `anyhow` error) compiles as before. Code that matched on
+  `Err(SeestarError::InteropKeyLoad(_))` straight from `from_pem` needs to match `KeyError`.
 
 ### Fixed
 

@@ -796,9 +796,7 @@ dependencies = [
  "scopinator-zwo",
  "serde",
  "serde_json",
- "sha1",
  "sha2",
- "signature",
  "thiserror",
  "tokio",
  "tracing",
@@ -819,7 +817,13 @@ dependencies = [
 name = "scopinator-zwo"
 version = "0.10.1"
 dependencies = [
+ "base64",
+ "rsa",
  "serde_json",
+ "sha1",
+ "sha2",
+ "signature",
+ "thiserror",
  "tokio",
  "tracing",
 ]

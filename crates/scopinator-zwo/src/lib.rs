@@ -8,12 +8,14 @@
 //!
 //! - [`frame`]: the 80-byte image-socket header.
 //! - [`json_rpc`]: telling replies from events, and reading their fields.
+//! - [`key`]: the interoperability key, and signing a device's challenge with it.
 //! - [`registry`]: matching replies to the requests that are waiting for them.
 //! - [`reconnect`]: backoff between reconnection attempts, and stopping.
 //! - [`stall`]: turning a connection that has gone quiet into an I/O error.
 
 pub mod frame;
 pub mod json_rpc;
+pub mod key;
 pub mod reconnect;
 pub mod registry;
 pub mod stall;
