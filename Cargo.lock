@@ -1668,6 +1668,7 @@ version = "0.10.1"
 dependencies = [
  "base64",
  "bytes",
+ "proptest",
  "rand 0.8.5",
  "rsa",
  "scopinator-zwo",

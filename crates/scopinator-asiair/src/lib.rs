@@ -22,5 +22,7 @@
 
 pub mod connection;
 pub mod error;
+pub mod event;
+pub mod mount;
 
-pub use error::AsiairError;
+pub use error::{AirErrorCode, AsiairError};

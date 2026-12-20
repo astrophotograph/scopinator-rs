@@ -36,6 +36,12 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   closes and reopens the socket, since a late reply cannot be told from the next one;
   `AirFrame::content_digest` tells two frames apart by their contents. Tested against the
   fake only.
+- `scopinator-asiair::mount::MountClient`: the mount service's requests (attach, pointing,
+  state, tracking, goto, sync, park, abort, directional moves, site, clock), with the unit
+  in the name of every field (right ascension in hours, the rest in degrees, of date) and
+  targets, sites and times checked before they are sent. `scopinator-asiair::event::MountEvent`
+  for `ScopeGoto`, `ScopeHome` and the attach events; `AirErrorCode` names the ASIAIR's
+  error codes. Tested against the fake only.
 
 ### Changed
 
