@@ -20,9 +20,11 @@
 //! <https://github.com/cpius/air-control> (MIT), which documents it from the
 //! app and from one rig (firmware 43.97).
 
+pub mod camera;
 pub mod connection;
 pub mod error;
 pub mod event;
+pub mod focuser;
 pub mod mount;
 
 pub use error::{AirErrorCode, AsiairError};

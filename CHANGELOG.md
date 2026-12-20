@@ -42,6 +42,11 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   targets, sites and times checked before they are sent. `scopinator-asiair::event::MountEvent`
   for `ScopeGoto`, `ScopeHome` and the attach events; `AirErrorCode` names the ASIAIR's
   error codes. Tested against the fake only.
+- `scopinator-asiair::camera::CameraClient` and `scopinator-asiair::focuser::FocuserClient`:
+  the main service's requests for the main camera (open by name, page, binning, exposure as
+  a `Duration` sent in microseconds, gain, start and stop) and the focuser (open by id,
+  position, state, absolute move), and `event::MainEvent` for `Exposure`, `FocuserMove`,
+  `PlateSolve`, `Annotate` and `PiStatus`. Tested against the fake only.
 
 ### Changed
 

@@ -106,6 +106,8 @@ pub enum AirErrorCode {
     InternalError,
     /// 318: the device the method is for is not connected.
     DeviceNotConnected,
+    /// 524: seen for `open_focuser` given a name; it takes the id.
+    WrongDeviceArgument,
     /// A code not listed here.
     Other(i64),
 }
@@ -126,6 +128,7 @@ impl AirErrorCode {
             268 => Self::OperationInProgress,
             300 => Self::InternalError,
             318 => Self::DeviceNotConnected,
+            524 => Self::WrongDeviceArgument,
             other => Self::Other(other),
         }
     }
@@ -145,6 +148,7 @@ impl AirErrorCode {
             Self::OperationInProgress => 268,
             Self::InternalError => 300,
             Self::DeviceNotConnected => 318,
+            Self::WrongDeviceArgument => 524,
             Self::Other(code) => code,
         }
     }
