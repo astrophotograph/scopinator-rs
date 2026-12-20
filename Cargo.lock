@@ -1663,6 +1663,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "scopinator-asiair"
+version = "0.10.1"
+dependencies = [
+ "base64",
+ "rand 0.8.5",
+ "rsa",
+ "scopinator-zwo",
+ "serde_json",
+ "sha1",
+ "signature",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "scopinator-cli"
 version = "0.10.1"
 dependencies = [

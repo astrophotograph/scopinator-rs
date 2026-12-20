@@ -19,6 +19,10 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   signature `verify_client` takes), moved out of `scopinator-seestar::auth`, which re-exports
   `InteropKey`. The key also gains `unwrap_oaep_sha256`, which is what the Seestar crate uses
   to open firmware 10.03's key envelope.
+- New crate `scopinator-asiair`, for the ZWO ASIAIR's own protocol. So far it holds only its
+  error type and, for its tests, a scriptable fake ASIAIR (`tests/common`): the main, mount
+  and image services on loopback ports, with the main service's RSA challenge gate. No
+  client code yet.
 
 ### Changed
 
