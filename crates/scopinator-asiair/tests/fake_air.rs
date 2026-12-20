@@ -4,11 +4,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{CHALLENGE, FakeAir, ImageHeader, SERVER_CONNECTED, Service};
-use rsa::RsaPrivateKey;
-use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+use common::{CHALLENGE, FakeAir, ImageHeader, SERVER_CONNECTED, Service, eventually, key_pair};
 use scopinator_zwo::frame::{FrameHeader, HEADER_SIZE, PayloadKind};
-use scopinator_zwo::key::{InteropKey, sign_challenge};
+use scopinator_zwo::key::sign_challenge;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -54,27 +52,6 @@ impl Lines {
         self.send(request).await;
         self.next().await
     }
-}
-
-async fn eventually(check: impl Fn() -> bool) {
-    for _ in 0..200 {
-        if check() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the condition never became true");
-}
-
-/// A key for the client and the public half for the fake.
-fn key_pair() -> (InteropKey, String) {
-    let private = RsaPrivateKey::new(&mut rand::rngs::OsRng, 512).unwrap();
-    let key = InteropKey::from_pem(private.to_pkcs8_pem(LineEnding::LF).unwrap().as_str()).unwrap();
-    let public = private
-        .to_public_key()
-        .to_public_key_pem(LineEnding::LF)
-        .unwrap();
-    (key, public)
 }
 
 #[tokio::test]

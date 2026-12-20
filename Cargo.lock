@@ -1675,6 +1675,7 @@ dependencies = [
  "signature",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

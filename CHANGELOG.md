@@ -21,8 +21,13 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   to open firmware 10.03's key envelope.
 - New crate `scopinator-asiair`, for the ZWO ASIAIR's own protocol. So far it holds only its
   error type and, for its tests, a scriptable fake ASIAIR (`tests/common`): the main, mount
-  and image services on loopback ports, with the main service's RSA challenge gate. No
-  client code yet.
+  and image services on loopback ports, with the main service's RSA challenge gate.
+- `scopinator-asiair::connection::ControlConnection`: one JSON-line socket to an ASIAIR's
+  main (4700) or mount (4400) service. With a key it signs the ASIAIR's challenge before
+  anything else is sent; it sends a keepalive request when the socket would otherwise sit
+  idle (the ASIAIR hangs up after about 15 s); and when the socket closes or goes quiet it
+  fails the requests that were waiting with `Disconnected` and reconnects, verifying again.
+  A key refused on a reconnect ends the attempts. Tested against the fake only.
 
 ### Changed
 

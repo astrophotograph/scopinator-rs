@@ -20,6 +20,7 @@
 //! <https://github.com/cpius/air-control> (MIT), which documents it from the
 //! app and from one rig (firmware 43.97).
 
+pub mod connection;
 pub mod error;
 
 pub use error::AsiairError;

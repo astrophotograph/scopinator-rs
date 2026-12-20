@@ -433,3 +433,28 @@ fn signature_is_valid(verifier: &VerifyingKey<Sha1>, request: &Value) -> bool {
     };
     verifier.verify(challenge.as_bytes(), &signature).is_ok()
 }
+
+/// A key for a client and the PEM of its public half for
+/// [`FakeAir::require_verification`]. Small, so that making it is quick.
+pub fn key_pair() -> (scopinator_zwo::key::InteropKey, String) {
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+    let private = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 512).expect("key");
+    let pem = private.to_pkcs8_pem(LineEnding::LF).expect("private PEM");
+    let key = scopinator_zwo::key::InteropKey::from_pem(pem.as_str()).expect("load");
+    let public = private
+        .to_public_key()
+        .to_public_key_pem(LineEnding::LF)
+        .expect("public PEM");
+    (key, public)
+}
+
+/// Wait, for at most two seconds, until `check` is true.
+pub async fn eventually(check: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the condition never became true");
+}

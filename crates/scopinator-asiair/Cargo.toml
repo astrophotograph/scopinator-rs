@@ -7,14 +7,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+scopinator-zwo.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 base64 = "0.22"
 rand = "0.8"
 rsa = { version = "0.9", features = ["pem"] }
-scopinator-zwo.workspace = true
-serde_json.workspace = true
 sha1 = { version = "0.10", features = ["oid"] }
 signature = "2"
-tokio.workspace = true
