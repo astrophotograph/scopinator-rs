@@ -54,6 +54,10 @@ pub enum ScopinatorError {
     #[cfg(feature = "indi")]
     #[error("indi error: {0}")]
     Indi(#[from] scopinator_indi::IndiError),
+
+    #[cfg(feature = "asiair")]
+    #[error("asiair error: {0}")]
+    Asiair(#[from] scopinator_asiair::AsiairError),
 }
 
 /// "clock, site location" for an error message.

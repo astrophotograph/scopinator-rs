@@ -11,12 +11,15 @@ default = ["seestar"]
 seestar = ["dep:scopinator-seestar", "dep:chrono-tz"]
 alpaca = ["dep:scopinator-alpaca"]
 indi = ["dep:scopinator-indi"]
+# The ZWO ASIAIR. Not in `default`: tested against a simulated ASIAIR only so far.
+asiair = ["dep:scopinator-asiair"]
 
 [dependencies]
 scopinator-types.workspace = true
 scopinator-seestar = { workspace = true, optional = true }
 scopinator-alpaca = { workspace = true, optional = true }
 scopinator-indi = { workspace = true, optional = true }
+scopinator-asiair = { workspace = true, optional = true }
 async-trait.workspace = true
 chrono.workspace = true
 chrono-tz = { version = "0.10", optional = true }
@@ -31,6 +34,13 @@ tracing.workspace = true
 proptest.workspace = true
 # For the fake INDI server shared with scopinator-indi's tests.
 quick-xml.workspace = true
+# For the fake ASIAIR shared with scopinator-asiair's tests.
+base64 = "0.22"
+rand = "0.8"
+rsa = { version = "0.9", features = ["pem"] }
+scopinator-zwo.workspace = true
+sha1 = { version = "0.10", features = ["oid"] }
+signature = "2"
 tokio = { workspace = true, features = ["test-util"] }
 
 [[example]]

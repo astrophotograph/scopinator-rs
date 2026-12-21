@@ -47,6 +47,16 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   a `Duration` sent in microseconds, gain, start and stop) and the focuser (open by id,
   position, state, absolute move), and `event::MainEvent` for `Exposure`, `FocuserMove`,
   `PlateSolve`, `Annotate` and `PiStatus`. Tested against the fake only.
+- `scopinator`: feature `asiair` (off by default) and `backend::asiair::AsiairBackend`, a
+  ZWO ASIAIR as a `Backend`, with `DeviceManager::add_asiair` and `add_asiair_with_config`.
+  So far it opens and keeps the connections: the mount service always, and the main and
+  image services when `AsiairConfig` has an interop key. Without a key it connects with the
+  mount service only and `unavailable()` says why; a refused key is an error. `restored()`
+  reports each time a control service has been reconnected to. The devices come later:
+  `mount()`, `cameras()`, `focuser()` and `filter_wheel()` return nothing yet. See
+  `docs/asiair.md`. `ScopinatorError::Asiair` is the new error variant under the feature.
+- `scopinator-asiair`: `ControlConnection::session`, the number of the socket in use, which
+  goes up on each reconnect; and `InteropKey` re-exported at the crate root.
 
 ### Changed
 

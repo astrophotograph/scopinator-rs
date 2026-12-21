@@ -369,6 +369,7 @@ async fn a_dropped_connection_fails_what_was_waiting_and_comes_back_verified() {
     .unwrap();
     let state = main.request("get_camera_state", None).await.unwrap();
     assert_eq!(state["state"], "idle");
+    assert_eq!(main.session(), 2, "the second socket");
     assert_eq!(
         air.received_method(Service::Main, "verify_client").len(),
         2,

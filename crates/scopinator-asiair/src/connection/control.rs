@@ -22,6 +22,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use scopinator_zwo::json_rpc::{self, MAX_LINE_BYTES};
@@ -157,6 +158,7 @@ pub struct ControlConnection {
     pending: Arc<Registry<Pending>>,
     events: broadcast::Sender<Value>,
     state: watch::Receiver<LinkState>,
+    sessions: Arc<AtomicU64>,
     shutdown: watch::Sender<bool>,
     task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     request_timeout: Duration,
@@ -178,6 +180,7 @@ impl ControlConnection {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let pending = Arc::new(Registry::with_start(FIRST_REQUEST_ID));
         let request_timeout = config.request_timeout;
+        let sessions = Arc::new(AtomicU64::new(1));
 
         let actor = Actor {
             addr,
@@ -186,6 +189,7 @@ impl ControlConnection {
             pending: Arc::clone(&pending),
             events: events.clone(),
             state: state_tx,
+            sessions: Arc::clone(&sessions),
             shutdown: shutdown_rx,
         };
         let task = tokio::spawn(actor.run(session));
@@ -195,6 +199,7 @@ impl ControlConnection {
             pending,
             events,
             state: state_rx,
+            sessions,
             shutdown: shutdown_tx,
             task: tokio::sync::Mutex::new(Some(task)),
             request_timeout,
@@ -259,6 +264,14 @@ impl ControlConnection {
     /// the ASIAIR may have forgotten which devices were open.
     pub fn watch_state(&self) -> watch::Receiver<LinkState> {
         self.state.clone()
+    }
+
+    /// Which socket this is: 1 for the first, one more for each reconnect.
+    /// It goes up before the state returns to [`LinkState::Ready`], so a
+    /// watcher of [`watch_state`](Self::watch_state) that compares it with
+    /// the number it last saw cannot miss a reconnect, however brief.
+    pub fn session(&self) -> u64 {
+        self.sessions.load(Ordering::Acquire)
     }
 
     /// Close the socket and wait until it is closed. Requests still waiting
@@ -528,6 +541,7 @@ struct Actor {
     pending: Arc<Registry<Pending>>,
     events: broadcast::Sender<Value>,
     state: watch::Sender<LinkState>,
+    sessions: Arc<AtomicU64>,
     shutdown: watch::Receiver<bool>,
 }
 
@@ -574,6 +588,7 @@ impl Actor {
                 // not `Ready`.) The first socket has no such leftovers, and
                 // what is queued for it already is to be sent.
                 self.discard_queued();
+                self.sessions.fetch_add(1, Ordering::AcqRel);
                 let _ = self.state.send(LinkState::Ready);
             }
             reconnected = true;

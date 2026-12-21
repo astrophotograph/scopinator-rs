@@ -5,6 +5,8 @@
 
 #[cfg(feature = "alpaca")]
 pub mod alpaca;
+#[cfg(feature = "asiair")]
+pub mod asiair;
 #[cfg(feature = "indi")]
 pub mod indi;
 #[cfg(feature = "seestar")]

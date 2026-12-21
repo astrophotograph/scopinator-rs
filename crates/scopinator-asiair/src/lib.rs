@@ -28,3 +28,5 @@ pub mod focuser;
 pub mod mount;
 
 pub use error::{AirErrorCode, AsiairError};
+/// The key the main service is verified with: each user supplies their own.
+pub use scopinator_zwo::key::InteropKey;

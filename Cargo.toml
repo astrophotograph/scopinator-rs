@@ -13,6 +13,7 @@ scopinator-zwo = { version = "0.10.1", path = "crates/scopinator-zwo" }
 scopinator-seestar = { version = "0.10.1", path = "crates/scopinator-seestar" }
 scopinator-alpaca = { version = "0.10.1", path = "crates/scopinator-alpaca" }
 scopinator-indi = { version = "0.10.1", path = "crates/scopinator-indi" }
+scopinator-asiair = { version = "0.10.1", path = "crates/scopinator-asiair" }
 scopinator = { version = "0.10.1", path = "crates/scopinator" }
 
 anyhow = "1"

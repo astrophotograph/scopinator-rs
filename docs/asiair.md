@@ -1,0 +1,77 @@
+# The ASIAIR backend
+
+`scopinator` connects to a ZWO ASIAIR (a standalone Mini, Plus or Pro, or a camera with one
+built in) over the ASIAIR's own network protocol, the one its phone app uses (feature `asiair`,
+off by default).
+
+**State of this backend.** It is being built, and nothing in it has been run against a real
+ASIAIR yet: everything is tested against a simulated one. Today the backend opens and keeps the
+connections; the mount, camera and focuser devices arrive in later changes, and until then
+`mount()`, `cameras()`, `focuser()` and `filter_wheel()` return nothing. What is known about
+the protocol comes from <https://github.com/cpius/air-control>, which documents it from the
+app and from one rig (an ASI585MC Air with an AM5N, firmware 43.97).
+
+```rust
+use scopinator::backend::asiair::{AsiairConfig, InteropKey};
+
+let manager = scopinator::DeviceManager::new();
+
+// The mount only: no key needed.
+let id = manager.add_asiair("192.168.1.70".parse()?).await?;
+
+// Mount, cameras, focuser and filter wheel: with your key.
+let key = InteropKey::from_pem(&std::fs::read_to_string(key_path)?)?;
+let config = AsiairConfig::default().with_key(key);
+let id = manager.add_asiair_with_config("192.168.1.70".parse()?, config).await?;
+```
+
+## The services
+
+| Port | Verification | What it serves | Connected |
+|---:|---|---|---|
+| 4400 | none | mount and guiding | always |
+| 4700 | RSA challenge | cameras, focuser, filter wheel, plate solving | with a key |
+| 4800 | none | the main camera's images | with a key |
+
+The ASIAIR closes a control socket that has been idle for about 15 seconds and resets an image
+socket that has been silent for about 4, so each connection sends a small request of its own
+when nothing else is going over it. A connection that is lost is opened again, and verified
+again, by itself. The ASIAIR may have restarted in between, and one that has restarted has no
+mount attached and no camera open; `AsiairBackend::restored()` reports each time a control
+service has come back.
+
+## The key
+
+The main service serves only a client that has signed its challenge (`get_verify_str`, then
+`verify_client`) with an RSA key. An unverified client is not refused: its requests are
+dropped without an answer.
+
+This library contains no key. Each user supplies their own, as a PEM file, through
+`AsiairConfig::with_key`. Keep the key out of any repository.
+
+Without a key, connecting is not an error. The backend then has the mount service only, and
+`AsiairBackend::unavailable()` gives the reason there is no camera, focuser or filter wheel.
+A key that the ASIAIR refuses is an error (`AsiairError::AuthFailed`), and nothing stays
+connected.
+
+### Interoperability notice
+
+The key and the challenge signing are used for interoperability purposes under 17 U.S.C.
+§ 1201(f) (the DMCA interoperability exemption), enabling independent programs to interoperate
+with ZWO devices via the challenge-response authentication their firmware requires.
+
+The legality of key use varies by jurisdiction. You are solely responsible for ensuring
+compliance with the laws of your region.
+
+## The phone app
+
+The ASIAIR has one state, and every client shares it: which page it is on (preview, focus,
+autorun, ...), which camera and focuser are open, what the camera is doing. The phone app
+changes that state as it is used, and so does this backend. Running both at the same time is
+not supported: each will find the device in a state the other left it in.
+
+## Units
+
+The ASIAIR's mount coordinates are of date (JNow), right ascension in hours and declination in
+degrees. Exposure times are in microseconds on the wire. The backend converts to the units of
+the neutral traits.

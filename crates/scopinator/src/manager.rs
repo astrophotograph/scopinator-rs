@@ -167,6 +167,15 @@ impl DeviceManager {
                     format!("this INDI client takes an IPv4 address, not {address}"),
                 )),
             },
+            // The port found is the main service's; the others are the
+            // ASIAIR's usual ones.
+            #[cfg(feature = "asiair")]
+            "asiair" => match found.address {
+                std::net::SocketAddr::V4(address) => self.add_asiair(*address.ip()).await,
+                std::net::SocketAddr::V6(address) => Err(ScopinatorError::InvalidArgument(
+                    format!("this ASIAIR client takes an IPv4 address, not {address}"),
+                )),
+            },
             kind => Err(ScopinatorError::NotSupported(format!(
                 "no `{kind}` backend in this build"
             ))),
@@ -238,6 +247,35 @@ impl DeviceManager {
             )));
         }
         let backend = IndiBackend::connect(host, port, config, Arc::clone(&self.event_bus)).await?;
+        self.add(Arc::new(backend))
+    }
+
+    /// Connect to the ASIAIR at `host` with the default configuration and
+    /// add it. Without an interop key that is its mount only: see
+    /// [`AsiairConfig`](crate::backend::asiair::AsiairConfig).
+    #[cfg(feature = "asiair")]
+    pub async fn add_asiair(&self, host: std::net::Ipv4Addr) -> Result<DeviceId, ScopinatorError> {
+        self.add_asiair_with_config(host, Default::default()).await
+    }
+
+    /// Connect to the ASIAIR at `host` with an
+    /// [`AsiairConfig`](crate::backend::asiair::AsiairConfig), e.g. to
+    /// supply an interop key, and add it.
+    #[cfg(feature = "asiair")]
+    pub async fn add_asiair_with_config(
+        &self,
+        host: std::net::Ipv4Addr,
+        config: crate::backend::asiair::AsiairConfig,
+    ) -> Result<DeviceId, ScopinatorError> {
+        use crate::backend::asiair::AsiairBackend;
+
+        let id = AsiairBackend::id_for(host);
+        if self.get(&id).is_some() {
+            return Err(ScopinatorError::InvalidState(format!(
+                "{id} has already been added"
+            )));
+        }
+        let backend = AsiairBackend::connect(host, config, Arc::clone(&self.event_bus)).await?;
         self.add(Arc::new(backend))
     }
 
