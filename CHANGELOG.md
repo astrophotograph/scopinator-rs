@@ -58,6 +58,11 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 
 ### Fixed
 
+- `scopinator-seestar`: the image socket is reconnected after the telescope (or a proxy in
+  front of it) closes it. Before, the close made the imaging task panic (`JoinHandle polled
+  after completion`) and end: no frames arrived again, and `is_imaging_connected()` went on
+  answering `true`, until the client was disconnected and connected again. The same held
+  for a read error and for the receive timeout on that socket.
 - A Seestar that hung, or dropped off the network without closing its sockets, was never
   noticed: the client stayed "connected", every command ran out its response timeout, and no
   reconnect was tried. A connection on which the telescope has sent something and then sends
