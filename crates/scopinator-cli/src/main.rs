@@ -17,13 +17,15 @@ struct Cli {
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
 
-    /// Path to RSA interoperability PEM key for the verify_client handshake (firmware 6.70+)
+    /// Path to RSA interoperability PEM key for the verify_client handshake
+    /// (a Seestar on firmware 6.70+; an ASIAIR's camera and focuser)
     #[arg(long, env = "SEESTAR_INTEROP_PEM", value_name = "PATH")]
     interop_pem: Option<PathBuf>,
 
     /// The kind of telescope at --host. A URL in --host says the same:
     /// `alpaca://192.168.1.50:11111`, `indi://192.168.1.60`,
-    /// `seestar://192.168.1.100`. Without either, a Seestar.
+    /// `asiair://192.168.1.70`, `seestar://192.168.1.100`. Without either, a
+    /// Seestar.
     #[arg(long, global = true, env = "SCOPINATOR_BACKEND", value_enum)]
     backend: Option<BackendKind>,
 
@@ -47,7 +49,8 @@ enum Commands {
     /// Show telescope status
     Status {
         /// Telescope address: an IPv4 address, or a URL naming the backend
-        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, seestar://HOST)
+        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, asiair://HOST,
+        /// seestar://HOST)
         #[arg(short = 'H', long)]
         host: HostArg,
     },
@@ -59,7 +62,8 @@ enum Commands {
     /// reports when it starts moving.
     Goto {
         /// Telescope address: an IPv4 address, or a URL naming the backend
-        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, seestar://HOST)
+        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, asiair://HOST,
+        /// seestar://HOST)
         #[arg(short = 'H', long)]
         host: HostArg,
         /// Right ascension in hours (0-24)
@@ -90,7 +94,8 @@ enum Commands {
     /// Park the telescope
     Park {
         /// Telescope address: an IPv4 address, or a URL naming the backend
-        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, seestar://HOST)
+        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, asiair://HOST,
+        /// seestar://HOST)
         #[arg(short = 'H', long)]
         host: HostArg,
         /// How long to wait for the mount to park, in seconds (Alpaca).
@@ -100,7 +105,8 @@ enum Commands {
     /// Take the mount out of park (a Seestar opens by itself on a goto)
     Unpark {
         /// Telescope address: an IPv4 address, or a URL naming the backend
-        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, seestar://HOST)
+        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, asiair://HOST,
+        /// seestar://HOST)
         #[arg(short = 'H', long)]
         host: HostArg,
     },
@@ -110,7 +116,8 @@ enum Commands {
     /// the method does to the telescope is up to you.
     Raw {
         /// Telescope address: an IPv4 address, or a URL naming the backend
-        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, seestar://HOST)
+        /// (alpaca://HOST:PORT, indi://HOST or indi://HOST:PORT, asiair://HOST,
+        /// seestar://HOST)
         #[arg(short = 'H', long)]
         host: HostArg,
         /// Method name as the firmware spells it, e.g. iscope_get_app_state
@@ -161,7 +168,7 @@ async fn main() -> Result<()> {
         Commands::Status { host } => match target(&host)? {
             Target::Seestar { host } => commands::status(host, interop_key).await?,
             server => {
-                let backend = neutral_backend(server).await?;
+                let backend = neutral_backend(server, interop_key).await?;
                 commands::neutral::status(backend).await?;
             }
         },
@@ -192,14 +199,14 @@ async fn main() -> Result<()> {
                 if jnow {
                     coords.epoch = scopinator_types::Epoch::JNow;
                 }
-                let backend = neutral_backend(server).await?;
+                let backend = neutral_backend(server, interop_key).await?;
                 commands::neutral::goto(backend, coords, Duration::from_secs(timeout)).await?;
             }
         },
         Commands::Park { host, timeout } => match target(&host)? {
             Target::Seestar { host } => commands::park(host, interop_key).await?,
             server => {
-                let backend = neutral_backend(server).await?;
+                let backend = neutral_backend(server, interop_key).await?;
                 commands::neutral::park(backend, Duration::from_secs(timeout)).await?;
             }
         },
@@ -208,7 +215,7 @@ async fn main() -> Result<()> {
                 "a Seestar has no unpark request: it opens its arm when it is sent a goto"
             ),
             server => {
-                let backend = neutral_backend(server).await?;
+                let backend = neutral_backend(server, interop_key).await?;
                 commands::neutral::unpark(backend).await?;
             }
         },
@@ -227,6 +234,9 @@ async fn main() -> Result<()> {
             Target::Indi { .. } => {
                 anyhow::bail!("`raw` sends Seestar control methods; it has no INDI form")
             }
+            Target::Asiair { .. } => {
+                anyhow::bail!("`raw` sends Seestar control methods; it has no ASIAIR form")
+            }
         },
     }
 
@@ -234,8 +244,11 @@ async fn main() -> Result<()> {
 }
 
 /// The backend for a telescope that is driven through the neutral traits.
-async fn neutral_backend(target: Target) -> Result<std::sync::Arc<dyn scopinator::Backend>> {
-    commands::neutral::connect(target)
+async fn neutral_backend(
+    target: Target,
+    interop_key: Option<InteropKey>,
+) -> Result<std::sync::Arc<dyn scopinator::Backend>> {
+    commands::neutral::connect(target, interop_key)
         .await?
         .context("a Seestar has its own form of this command")
 }

@@ -15,6 +15,8 @@ pub enum BackendKind {
     Alpaca,
     /// Any mount, camera, focuser or filter wheel behind an INDI server.
     Indi,
+    /// A ZWO ASIAIR, over its own protocol.
+    Asiair,
 }
 
 impl BackendKind {
@@ -23,6 +25,7 @@ impl BackendKind {
             Self::Seestar => "seestar",
             Self::Alpaca => "alpaca",
             Self::Indi => "indi",
+            Self::Asiair => "asiair",
         }
     }
 }
@@ -35,7 +38,7 @@ pub const INDI_DEFAULT_PORT: u16 = 7624;
 
 /// What `--host` was given: a bare address, or a URL that names the backend
 /// (`alpaca://192.168.1.50:11111`, `indi://192.168.1.60`,
-/// `seestar://192.168.1.100`).
+/// `asiair://192.168.1.70`, `seestar://192.168.1.100`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostArg {
     backend: Option<BackendKind>,
@@ -51,8 +54,11 @@ impl FromStr for HostArg {
             Some(("seestar", rest)) => (Some(BackendKind::Seestar), rest),
             Some(("alpaca" | "http", rest)) => (Some(BackendKind::Alpaca), rest),
             Some(("indi", rest)) => (Some(BackendKind::Indi), rest),
+            Some(("asiair", rest)) => (Some(BackendKind::Asiair), rest),
             Some((scheme, _)) => {
-                bail!("unknown backend `{scheme}://` (use seestar://, alpaca:// or indi://)")
+                bail!(
+                    "unknown backend `{scheme}://` (use seestar://, alpaca://, indi:// or asiair://)"
+                )
             }
             None => (None, text),
         };
@@ -84,6 +90,7 @@ pub enum Target {
     Seestar { host: Ipv4Addr },
     Alpaca { host: Ipv4Addr, port: u16 },
     Indi { host: Ipv4Addr, port: u16 },
+    Asiair { host: Ipv4Addr },
 }
 
 impl Target {
@@ -119,6 +126,12 @@ impl Target {
                 host: host.host,
                 port: host.port.or(port).unwrap_or(INDI_DEFAULT_PORT),
             }),
+            BackendKind::Asiair => {
+                if host.port.or(port).is_some() {
+                    bail!("an ASIAIR is reached on fixed ports; drop the port");
+                }
+                Ok(Self::Asiair { host: host.host })
+            }
         }
     }
 }
@@ -231,6 +244,27 @@ mod tests {
                 port: 7624
             }
         );
+    }
+
+    #[test]
+    fn an_asiair_is_named_by_its_url_or_the_option_and_takes_no_port() {
+        assert_eq!(
+            target("asiair://192.168.1.50", None, None).unwrap(),
+            Target::Asiair { host: IP }
+        );
+        assert_eq!(
+            target("192.168.1.50", Some(BackendKind::Asiair), None).unwrap(),
+            Target::Asiair { host: IP }
+        );
+        assert_eq!(
+            target("asiair://192.168.1.50/", Some(BackendKind::Asiair), None).unwrap(),
+            Target::Asiair { host: IP }
+        );
+        let error = target("asiair://192.168.1.50:4700", None, None).unwrap_err();
+        assert!(error.to_string().contains("fixed ports"), "{error}");
+        assert!(target("192.168.1.50", Some(BackendKind::Asiair), Some(4700)).is_err());
+        assert!(target("asiair://192.168.1.50", Some(BackendKind::Seestar), None).is_err());
+        assert!(target("indi://192.168.1.50", Some(BackendKind::Asiair), None).is_err());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use scopinator::backend::alpaca::{AlpacaBackend, AlpacaConfig};
+use scopinator::backend::asiair::{AsiairBackend, AsiairConfig, InteropKey};
 use scopinator::backend::indi::{IndiBackend, IndiConfig};
 use scopinator::{Backend, Mount, UnifiedEventBus, WaitOptions, wait_for_park, wait_for_slew};
 use scopinator_types::{Coordinates, Epoch, SlewState};
@@ -39,14 +40,31 @@ pub async fn connect_indi(host: Ipv4Addr, port: u16) -> Result<Arc<dyn Backend>>
     Ok(Arc::new(backend))
 }
 
+/// Connect to the ASIAIR at `host`. Without a key, only its mount is
+/// reached.
+pub async fn connect_asiair(host: Ipv4Addr, key: Option<InteropKey>) -> Result<Arc<dyn Backend>> {
+    println!("Connecting to the ASIAIR at {host}...");
+    let mut config = AsiairConfig::default();
+    config.key = key;
+    let backend = AsiairBackend::connect(host, config, Arc::new(UnifiedEventBus::new(64)))
+        .await
+        .with_context(|| format!("could not connect to the ASIAIR at {host}"))?;
+    Ok(Arc::new(backend))
+}
+
 /// Connect to a server whose devices are driven through the neutral
 /// traits. `None` for a telescope that has commands of its own here.
-pub async fn connect(target: crate::target::Target) -> Result<Option<Arc<dyn Backend>>> {
+/// `key` is the interoperability key, for an ASIAIR's main service.
+pub async fn connect(
+    target: crate::target::Target,
+    key: Option<InteropKey>,
+) -> Result<Option<Arc<dyn Backend>>> {
     use crate::target::Target;
     Ok(match target {
         Target::Seestar { .. } => None,
         Target::Alpaca { host, port } => Some(connect_alpaca(host, port).await?),
         Target::Indi { host, port } => Some(connect_indi(host, port).await?),
+        Target::Asiair { host } => Some(connect_asiair(host, key).await?),
     })
 }
 

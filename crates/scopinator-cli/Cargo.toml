@@ -11,7 +11,7 @@ name = "scopinator"
 path = "src/main.rs"
 
 [dependencies]
-scopinator = { workspace = true, features = ["alpaca", "indi"] }
+scopinator = { workspace = true, features = ["alpaca", "indi", "asiair"] }
 scopinator-seestar.workspace = true
 scopinator-types.workspace = true
 anyhow.workspace = true

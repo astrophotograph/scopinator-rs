@@ -80,6 +80,10 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   completed, errors, and `Connected`/`Disconnected` once per instrument. See "Events" in
   `docs/asiair.md`. `AsiairCamera::new` and `AsiairFocuser::new` take no event bus: a device
   built outside an `AsiairBackend` emits nothing (the mount still emits `Parked`).
+- `scopinator-cli`: an ASIAIR as a target, `--host asiair://192.168.1.70` or
+  `--backend asiair`, for `status`, `goto`, `park` and `unpark`. It takes no port.
+  `--interop-pem` supplies the key for its main service; without it only the mount is
+  reached.
 - `scopinator-asiair`: `ControlConnection::session`, the number of the socket in use, which
   goes up on each reconnect; and `InteropKey` re-exported at the crate root.
 
