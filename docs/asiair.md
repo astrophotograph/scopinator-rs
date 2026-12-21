@@ -164,6 +164,27 @@ is told like one started here, and an exposure the ASIAIR accepts and drops has 
 `ExposureStarted`. Its plate solving, annotating, guiding and health reports are not
 translated. A deliberate `disconnect()` emits nothing.
 
+## Finding an ASIAIR, and the command-line tool
+
+An ASIAIR has no discovery protocol of its own that is known. It answers the ASCOM Alpaca
+discovery broadcast (it serves its cameras over Alpaca), so `discover_all` asks each host that
+answers that broadcast, on port 4400, whether it is an ASIAIR, and reports those that are with
+`backend_kind` `asiair`. This needs the `alpaca` feature as well; without it no ASIAIR is
+found. The same host is also reported as an `alpaca` server, since both backends can reach it.
+What is found has no name. Nothing is swept: an ASIAIR that does not answer the broadcast is
+reached by its address (`DeviceManager::add_asiair`).
+
+The command-line tool takes an ASIAIR as `--host asiair://HOST` (or `--backend asiair`), with
+no port:
+
+```sh
+scopinator status --host asiair://192.168.1.70
+scopinator goto   --host asiair://192.168.1.70 --ra 5.588 --dec -5.39
+scopinator park   --host asiair://192.168.1.70
+```
+
+Without `--interop-pem` it reaches the mount only.
+
 ## Units
 
 The ASIAIR's mount coordinates are of date (JNow), right ascension in hours and declination in

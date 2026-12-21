@@ -8,12 +8,14 @@
 
 mod backend;
 mod camera;
+mod discovery;
 mod events;
 mod focuser;
 mod mount;
 
 pub use backend::{AirService, AsiairBackend, AsiairConfig, MAIN_SERVICE_NEEDS_A_KEY};
 pub use camera::{AsiairCamera, AsiairCameraTiming};
+pub use discovery::{AsiairDiscoverer, is_asiair};
 pub use focuser::{AsiairFocuser, AsiairFocuserTiming};
 pub use mount::{AsiairMount, AsiairMountTiming};
 

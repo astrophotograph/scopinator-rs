@@ -16,11 +16,16 @@ use crate::error::ScopinatorError;
 
 /// An instrument that answered a discovery probe.
 ///
+/// One instrument can be reachable by more than one backend, and is then
+/// found once for each: a ZWO ASIAIR is found as `asiair` and, for the
+/// cameras it serves over Alpaca, as `alpaca`.
+///
 /// Fields may be added; build one with [`Discovered::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Discovered {
-    /// Which backend found it and can connect to it: `seestar`, `alpaca`.
+    /// Which backend found it and can connect to it: `seestar`, `alpaca`,
+    /// `asiair`.
     pub backend_kind: &'static str,
     /// Where to connect.
     pub address: SocketAddr,
@@ -60,6 +65,8 @@ pub fn discoverers() -> Vec<Arc<dyn Discoverer>> {
     let mut all: Vec<Arc<dyn Discoverer>> = Vec::new();
     #[cfg(feature = "alpaca")]
     all.push(Arc::new(crate::backend::alpaca::AlpacaDiscoverer));
+    #[cfg(feature = "asiair")]
+    all.push(Arc::new(crate::backend::asiair::AsiairDiscoverer));
     #[cfg(feature = "seestar")]
     all.push(Arc::new(crate::backend::seestar::SeestarDiscoverer));
     all

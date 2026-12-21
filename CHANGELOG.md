@@ -84,6 +84,10 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   `--backend asiair`, for `status`, `goto`, `park` and `unpark`. It takes no port.
   `--interop-pem` supplies the key for its main service; without it only the mount is
   reached.
+- `scopinator`: `discover_all` finds ASIAIRs (`backend_kind` `asiair`) among the hosts that
+  answer Alpaca discovery, by asking each on port 4400; `backend::asiair::AsiairDiscoverer`
+  and `is_asiair`. It needs the `alpaca` feature too. An ASIAIR is now reported twice, as
+  `asiair` and as `alpaca`.
 - `scopinator-asiair`: `ControlConnection::session`, the number of the socket in use, which
   goes up on each reconnect; and `InteropKey` re-exported at the crate root.
 
