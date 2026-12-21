@@ -8,10 +8,12 @@
 
 mod backend;
 mod camera;
+mod focuser;
 mod mount;
 
 pub use backend::{AirService, AsiairBackend, AsiairConfig, MAIN_SERVICE_NEEDS_A_KEY};
 pub use camera::{AsiairCamera, AsiairCameraTiming};
+pub use focuser::{AsiairFocuser, AsiairFocuserTiming};
 pub use mount::{AsiairMount, AsiairMountTiming};
 
 /// The key the main service is verified with: each user supplies their own.

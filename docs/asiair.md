@@ -5,9 +5,9 @@ built in) over the ASIAIR's own network protocol, the one its phone app uses (fe
 off by default).
 
 **State of this backend.** It is being built, and nothing in it has been run against a real
-ASIAIR yet: everything is tested against a simulated one. Today the backend has the mount and
-the main camera, **without decoded images**: see "The camera". The focuser arrives in a later
-change, and until then `focuser()` and `filter_wheel()` return nothing. What is known about
+ASIAIR yet: everything is tested against a simulated one. Today the backend has the mount, the
+focuser and the main camera, the camera **without decoded images**: see "The camera". There is
+no filter wheel yet: `filter_wheel()` returns nothing. What is known about
 the protocol comes from <https://github.com/cpius/air-control>, which documents it from the
 app and from one rig (an ASI585MC Air with an AM5N, firmware 43.97).
 
@@ -123,6 +123,21 @@ not supported: each will find the device in a state the other left it in.
 - **After the ASIAIR's own autofocus** every exposure fails with its code 238 until the camera
   is closed and opened again. On a 238 the camera does that, once, and says so in the error.
 - No cooler control.
+
+## The focuser
+
+`backend.focuser()` is the focuser the ASIAIR drives (a ZWO EAF), as a `Focuser`, when a key was
+given and the ASIAIR opened a focuser as the backend connected. An ASIAIR without one has
+`None`. The first focuser is used; `AsiairConfig::with_focuser` takes another by its number.
+
+- Positions are absolute steps from 0 to the focuser's `max_step`. A position outside that is
+  refused before anything is sent.
+- **No backlash compensation.** Neither this backend nor the ASIAIR takes up the slack of the
+  gears. A program that needs repeatable positions arrives from one side itself.
+- `is_moving` goes by the ASIAIR's `FocuserMove` event when it reports a move complete or
+  failed, and otherwise by the focuser's own state.
+- `halt` uses a request (`stop_focuser`) whose name has not been seen to work on a device. On
+  an ASIAIR that does not know it, `halt` is `NotSupported`.
 
 ## Units
 

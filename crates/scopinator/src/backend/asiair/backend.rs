@@ -9,10 +9,14 @@ use scopinator_asiair::camera::CameraClient;
 use scopinator_asiair::connection::{
     ControlConfig, ControlConnection, ImageConfig, ImageConnection, LinkState,
 };
+use scopinator_asiair::focuser::FocuserClient;
 use scopinator_types::{DeviceId, SiteLocation};
 use tokio::sync::broadcast;
 
-use super::{AsiairCamera, AsiairCameraTiming, AsiairMount, AsiairMountTiming, neutral};
+use super::{
+    AsiairCamera, AsiairCameraTiming, AsiairFocuser, AsiairFocuserTiming, AsiairMount,
+    AsiairMountTiming, neutral,
+};
 use crate::backend::Backend;
 use crate::device::{Camera, Device, FilterWheel, Focuser, Mount};
 use crate::error::ScopinatorError;
@@ -56,6 +60,12 @@ pub struct AsiairConfig {
     /// How long the camera waits for the ASIAIR between exposures and for
     /// an exposure to be reported on.
     pub camera_timing: AsiairCameraTiming,
+    /// Which of the ASIAIR's focusers to use, by its number: 0 is the
+    /// first.
+    pub focuser: u32,
+    /// How long the focuser waits for the ASIAIR to open it and to start
+    /// a move.
+    pub focuser_timing: AsiairFocuserTiming,
 }
 
 impl AsiairConfig {
@@ -106,6 +116,16 @@ impl AsiairConfig {
         self.camera_timing = timing;
         self
     }
+
+    pub fn with_focuser(mut self, id: u32) -> Self {
+        self.focuser = id;
+        self
+    }
+
+    pub fn with_focuser_timing(mut self, timing: AsiairFocuserTiming) -> Self {
+        self.focuser_timing = timing;
+        self
+    }
 }
 
 impl Default for AsiairConfig {
@@ -122,6 +142,8 @@ impl Default for AsiairConfig {
             mount_timing: AsiairMountTiming::default(),
             camera: None,
             camera_timing: AsiairCameraTiming::default(),
+            focuser: 0,
+            focuser_timing: AsiairFocuserTiming::default(),
         }
     }
 }
@@ -140,6 +162,8 @@ struct MainLink {
     control: Arc<ControlConnection>,
     image: Arc<ImageConnection>,
     camera: Arc<AsiairCamera>,
+    /// There when the ASIAIR opened one as the backend connected.
+    focuser: Option<Arc<AsiairFocuser>>,
 }
 
 /// The main service's connections, before the devices on them exist.
@@ -256,10 +280,26 @@ impl AsiairBackend {
                 if let Err(error) = camera.connect().await {
                     tracing::warn!(backend = %id, %error, "the ASIAIR's camera could not be opened");
                 }
+                let focuser = AsiairFocuser::new(
+                    FocuserClient::new(Arc::clone(&control)),
+                    &id,
+                    Arc::clone(&event_bus),
+                )
+                .with_focuser(config.focuser)
+                .with_timing(config.focuser_timing);
+                // An ASIAIR without a focuser refuses to open one.
+                let focuser = match focuser.connect().await {
+                    Ok(()) => Some(Arc::new(focuser)),
+                    Err(error) => {
+                        tracing::info!(backend = %id, %error, "the ASIAIR has no focuser to open");
+                        None
+                    }
+                };
                 Some(MainLink {
                     control,
                     image,
                     camera: Arc::new(camera),
+                    focuser,
                 })
             }
         };
@@ -338,6 +378,11 @@ impl AsiairBackend {
     /// The main camera as its concrete type, if a key was given.
     pub fn asiair_camera(&self) -> Option<&Arc<AsiairCamera>> {
         self.main.as_ref().map(|main| &main.camera)
+    }
+
+    /// The focuser as its concrete type, if the ASIAIR has one.
+    pub fn asiair_focuser(&self) -> Option<&Arc<AsiairFocuser>> {
+        self.main.as_ref()?.focuser.as_ref()
     }
 
     /// The connection to the main service, if a key was given.
@@ -420,8 +465,11 @@ impl Backend for AsiairBackend {
             .collect())
     }
 
+    /// The focuser, if a key was given and the ASIAIR opened one when the
+    /// backend connected.
     fn focuser(&self) -> Option<Arc<dyn Focuser>> {
-        None
+        let focuser = self.main.as_ref()?.focuser.as_ref()?;
+        Some(Arc::clone(focuser) as Arc<dyn Focuser>)
     }
 
     fn filter_wheel(&self) -> Option<Arc<dyn FilterWheel>> {

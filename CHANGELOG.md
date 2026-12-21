@@ -70,6 +70,11 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   **`get_image` does not decode yet** and answers `NotSupported`: the image file's contents
   have not been recorded from a device. `fetch_frame` gives the file as it came. Tested
   against the fake only.
+- `scopinator`: `backend::asiair::AsiairFocuser`, the focuser an ASIAIR drives as a
+  `Focuser`, handed out by `AsiairBackend::focuser()` when the ASIAIR has one. Absolute
+  moves within the focuser's range, relative moves from its position, no backlash
+  compensation; `halt` is `NotSupported` on an ASIAIR that does not know `stop_focuser`.
+  Tested against the fake only.
 - `scopinator-asiair`: `ControlConnection::session`, the number of the socket in use, which
   goes up on each reconnect; and `InteropKey` re-exported at the crate root.
 
