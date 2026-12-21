@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use scopinator_asiair::InteropKey;
+use scopinator_asiair::camera::CameraClient;
 use scopinator_asiair::connection::{
     ControlConfig, ControlConnection, ImageConfig, ImageConnection, LinkState,
 };
 use scopinator_types::{DeviceId, SiteLocation};
 use tokio::sync::broadcast;
 
-use super::{AsiairMount, AsiairMountTiming, neutral};
+use super::{AsiairCamera, AsiairCameraTiming, AsiairMount, AsiairMountTiming, neutral};
 use crate::backend::Backend;
 use crate::device::{Camera, Device, FilterWheel, Focuser, Mount};
 use crate::error::ScopinatorError;
@@ -49,6 +50,12 @@ pub struct AsiairConfig {
     /// How long the mount waits for the ASIAIR to attach it and to keep
     /// its site.
     pub mount_timing: AsiairMountTiming,
+    /// The camera to use as the main camera, by the name the ASIAIR lists
+    /// it under. `None`: the one with the largest sensor.
+    pub camera: Option<String>,
+    /// How long the camera waits for the ASIAIR between exposures and for
+    /// an exposure to be reported on.
+    pub camera_timing: AsiairCameraTiming,
 }
 
 impl AsiairConfig {
@@ -89,6 +96,16 @@ impl AsiairConfig {
         self.mount_timing = timing;
         self
     }
+
+    pub fn with_camera(mut self, name: impl Into<String>) -> Self {
+        self.camera = Some(name.into());
+        self
+    }
+
+    pub fn with_camera_timing(mut self, timing: AsiairCameraTiming) -> Self {
+        self.camera_timing = timing;
+        self
+    }
 }
 
 impl Default for AsiairConfig {
@@ -103,6 +120,8 @@ impl Default for AsiairConfig {
             connect_timeout: control.connect_timeout,
             request_timeout: control.request_timeout,
             mount_timing: AsiairMountTiming::default(),
+            camera: None,
+            camera_timing: AsiairCameraTiming::default(),
         }
     }
 }
@@ -118,6 +137,13 @@ pub enum AirService {
 
 /// The main service's two connections. There with a key, absent without.
 struct MainLink {
+    control: Arc<ControlConnection>,
+    image: Arc<ImageConnection>,
+    camera: Arc<AsiairCamera>,
+}
+
+/// The main service's connections, before the devices on them exist.
+struct MainSockets {
     control: Arc<ControlConnection>,
     image: Arc<ImageConnection>,
 }
@@ -182,7 +208,7 @@ impl AsiairBackend {
         let main = match &config.key {
             None => None,
             Some(key) => match Self::open_main(&config, key, addr, control).await {
-                Ok(main) => Some(main),
+                Ok(sockets) => Some(sockets),
                 Err(error) => {
                     mount.shutdown().await;
                     return Err(neutral(error));
@@ -214,6 +240,29 @@ impl AsiairBackend {
         if let Err(error) = mount_device.connect().await {
             tracing::warn!(backend = %id, %error, "the ASIAIR's mount could not be connected");
         }
+        let main = match main {
+            None => None,
+            Some(MainSockets { control, image }) => {
+                let mut camera = AsiairCamera::new(
+                    CameraClient::new(Arc::clone(&control)),
+                    Arc::clone(&image),
+                    &id,
+                    Arc::clone(&event_bus),
+                )
+                .with_timing(config.camera_timing);
+                if let Some(name) = &config.camera {
+                    camera = camera.with_name(name.clone());
+                }
+                if let Err(error) = camera.connect().await {
+                    tracing::warn!(backend = %id, %error, "the ASIAIR's camera could not be opened");
+                }
+                Some(MainLink {
+                    control,
+                    image,
+                    camera: Arc::new(camera),
+                })
+            }
+        };
 
         Ok(Self {
             id,
@@ -234,7 +283,7 @@ impl AsiairBackend {
         key: &InteropKey,
         addr: impl Fn(u16) -> SocketAddr,
         control: impl Fn(ControlConfig) -> ControlConfig,
-    ) -> Result<MainLink, scopinator_asiair::AsiairError> {
+    ) -> Result<MainSockets, scopinator_asiair::AsiairError> {
         let main = ControlConnection::connect(
             addr(config.main_port),
             control(ControlConfig::main(key.clone())),
@@ -243,7 +292,7 @@ impl AsiairBackend {
         let mut image_config = ImageConfig::default();
         image_config.connect_timeout = config.connect_timeout;
         match ImageConnection::connect(addr(config.image_port), image_config).await {
-            Ok(image) => Ok(MainLink {
+            Ok(image) => Ok(MainSockets {
                 control: Arc::new(main),
                 image: Arc::new(image),
             }),
@@ -284,6 +333,11 @@ impl AsiairBackend {
     /// The mount as its concrete type.
     pub fn asiair_mount(&self) -> &Arc<AsiairMount> {
         &self.mount_device
+    }
+
+    /// The main camera as its concrete type, if a key was given.
+    pub fn asiair_camera(&self) -> Option<&Arc<AsiairCamera>> {
+        self.main.as_ref().map(|main| &main.camera)
     }
 
     /// The connection to the main service, if a key was given.
@@ -357,8 +411,13 @@ impl Backend for AsiairBackend {
         Some(Arc::clone(&self.mount_device) as Arc<dyn Mount>)
     }
 
+    /// The main camera, with a key; nothing without one.
     async fn cameras(&self) -> Result<Vec<Arc<dyn Camera>>, ScopinatorError> {
-        Ok(Vec::new())
+        Ok(self
+            .main
+            .iter()
+            .map(|main| Arc::clone(&main.camera) as Arc<dyn Camera>)
+            .collect())
     }
 
     fn focuser(&self) -> Option<Arc<dyn Focuser>> {
@@ -377,6 +436,8 @@ impl Backend for AsiairBackend {
             watcher.abort();
         }
         if let Some(main) = &self.main {
+            // An exposure left running would wedge the ASIAIR.
+            main.camera.release().await;
             main.image.shutdown().await;
             main.control.shutdown().await;
         }

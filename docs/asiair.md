@@ -5,9 +5,9 @@ built in) over the ASIAIR's own network protocol, the one its phone app uses (fe
 off by default).
 
 **State of this backend.** It is being built, and nothing in it has been run against a real
-ASIAIR yet: everything is tested against a simulated one. Today the backend has the mount; the
-camera and focuser arrive in later changes, and until then `cameras()`, `focuser()` and
-`filter_wheel()` return nothing. What is known about
+ASIAIR yet: everything is tested against a simulated one. Today the backend has the mount and
+the main camera, **without decoded images**: see "The camera". The focuser arrives in a later
+change, and until then `focuser()` and `filter_wheel()` return nothing. What is known about
 the protocol comes from <https://github.com/cpius/air-control>, which documents it from the
 app and from one rig (an ASI585MC Air with an AM5N, firmware 43.97).
 
@@ -95,6 +95,34 @@ not supported: each will find the device in a state the other left it in.
   asked for, and **keeps moving until `stop_motion`**. Stopping one axis stops both.
 - Not available: unpark, find home, side of pier, pulse guiding, slewing to an altitude and
   azimuth.
+
+## The camera
+
+`backend.cameras()` is the ASIAIR's main camera, as a `Camera` (with a key).
+
+- **Which camera.** The one named with `AsiairConfig::with_camera`, or else the one with the
+  largest sensor of those the ASIAIR sees (the other is, as a rule, the guide camera). It is
+  opened when the backend connects, unless it is open already. Disconnecting the backend
+  stops an exposure that is under way and leaves the camera open.
+- **Exposures.** `start_exposure` takes one light frame on the ASIAIR's preview page: it
+  stops whatever exposure there is, sets the binning, the gain (if given) and the exposure
+  time, and starts. Only the whole sensor, with the same binning on both axes; an offset, a
+  part of the sensor, a read-out mode or another frame type is refused before anything is
+  sent.
+- **The wait between exposures.** On the preview page the ASIAIR plate solves and annotates
+  every frame, some six seconds of work, and an exposure started during it is accepted and
+  silently dropped. A new exposure is therefore held back until the ASIAIR reports that work
+  over, or for ten seconds. An exposure that is dropped all the same, or one whose end is
+  never reported, is told as a failure by `image_ready`.
+- **Images are not decoded yet.** What the ASIAIR's image file contains has not been recorded
+  from a device, and its layout is not guessed at. `get_image` fetches the frame, checks it,
+  and answers `NotSupported`. `AsiairCamera::fetch_frame` (through
+  `AsiairBackend::asiair_camera`) gives the files of the archive as they came.
+- **Stale frames.** The ASIAIR's reply cannot tell a new frame from the one before, so the
+  contents are compared: the frame of an earlier exposure, served again, is an error.
+- **After the ASIAIR's own autofocus** every exposure fails with its code 238 until the camera
+  is closed and opened again. On a 238 the camera does that, once, and says so in the error.
+- No cooler control.
 
 ## Units
 

@@ -41,6 +41,7 @@ rsa = { version = "0.9", features = ["pem"] }
 scopinator-zwo.workspace = true
 sha1 = { version = "0.10", features = ["oid"] }
 signature = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [[example]]

@@ -62,6 +62,14 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   restarts. `is_parked` knows only of parks started from this program, and `move_axis` moves
   at the rate selected on the ASIAIR until `stop_motion`. Tested against the fake only: it
   has not moved a real mount.
+- `scopinator`: `backend::asiair::AsiairCamera`, the ASIAIR's main camera as a `Camera`,
+  handed out by `AsiairBackend::cameras()` when a key was given. It takes single light frames
+  on the preview page, holds a new exposure back while the ASIAIR works on the frame before
+  (which would otherwise make it drop the exposure silently), reports a dropped or failed
+  exposure through `image_ready`, and refuses a frame the ASIAIR has served before.
+  **`get_image` does not decode yet** and answers `NotSupported`: the image file's contents
+  have not been recorded from a device. `fetch_frame` gives the file as it came. Tested
+  against the fake only.
 - `scopinator-asiair`: `ControlConnection::session`, the number of the socket in use, which
   goes up on each reconnect; and `InteropKey` re-exported at the crate root.
 
