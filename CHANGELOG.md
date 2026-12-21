@@ -58,11 +58,6 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 
 ### Fixed
 
-- `scopinator-seestar`: the image socket is reconnected after the telescope (or a proxy in
-  front of it) closes it. Before, the close made the imaging task panic (`JoinHandle polled
-  after completion`) and end: no frames arrived again, and `is_imaging_connected()` went on
-  answering `true`, until the client was disconnected and connected again. The same held
-  for a read error and for the receive timeout on that socket.
 - A Seestar that hung, or dropped off the network without closing its sockets, was never
   noticed: the client stayed "connected", every command ran out its response timeout, and no
   reconnect was tried. A connection on which the telescope has sent something and then sends
@@ -71,6 +66,20 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   control and the imaging connection do this. Commands waiting for a reply fail with
   `Disconnected` when it happens. A connection on which the telescope has never sent anything
   is left as it was. Tested against a simulated telescope only.
+
+## [0.10.2] - 2026-12-21
+
+A release of `scopinator-seestar` alone, made from 0.10.1 on the `release-0.10` branch with
+this one fix. The other crates stayed at 0.10.1, and so do the version numbers on `main`:
+the next release from `main` must be above 0.10.2.
+
+### Fixed
+
+- `scopinator-seestar`: the image socket is reconnected after the telescope (or a proxy in
+  front of it) closes it. Before, the close made the imaging task panic (`JoinHandle polled
+  after completion`) and end: no frames arrived again, and `is_imaging_connected()` went on
+  answering `true`, until the client was disconnected and connected again. The same held
+  for a read error and for the receive timeout on that socket.
 
 ## [0.10.1] - 2026-12-03
 
