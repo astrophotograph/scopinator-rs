@@ -16,6 +16,7 @@ use scopinator_types::{
 };
 use tokio::sync::broadcast::error::RecvError;
 
+use super::events::failure_text;
 use super::neutral;
 use crate::device::capabilities::MountCapabilities;
 use crate::device::status::{DeviceStatus, MountStatus};
@@ -426,23 +427,12 @@ impl Inner {
                 if ours {
                     state.slew = Slew::Idle;
                 }
-                drop(state);
-                self.emit(EventType::SlewCompleted, position(progress));
             }
             ProgressState::Failed { code, error } => {
                 let message = failure_text(*code, error.as_deref());
                 if ours {
-                    state.slew = Slew::Failed(message.clone());
+                    state.slew = Slew::Failed(message);
                 }
-                drop(state);
-                self.emit(
-                    EventType::SlewFailed,
-                    EventPayload::Error {
-                        code: code.and_then(|code| i32::try_from(code).ok()).unwrap_or(-1),
-                        message,
-                        kind: Some("slew".into()),
-                    },
-                );
             }
             ProgressState::Unknown(_) => {}
         }
@@ -459,17 +449,8 @@ impl Inner {
                     self.emit(EventType::Parked, EventPayload::None);
                 }
             }
-            ProgressState::Failed { code, error } => {
+            ProgressState::Failed { .. } => {
                 state.parking = false;
-                drop(state);
-                self.emit(
-                    EventType::Error,
-                    EventPayload::Error {
-                        code: code.and_then(|code| i32::try_from(code).ok()).unwrap_or(-1),
-                        message: failure_text(*code, error.as_deref()),
-                        kind: Some("park".into()),
-                    },
-                );
             }
             _ => {}
         }
@@ -513,26 +494,8 @@ async fn watch(inner: Arc<Inner>) {
     }
 }
 
-fn failure_text(code: Option<i64>, error: Option<&str>) -> String {
-    match (code, error) {
-        (Some(code), Some(error)) => format!("{error} (code {code})"),
-        (Some(code), None) => format!("code {code}"),
-        (None, Some(error)) => error.to_string(),
-        (None, None) => "no reason given".to_string(),
-    }
-}
-
-/// Where a progress event says the mount is, as an event payload.
-fn position(progress: &Progress) -> EventPayload {
-    progress
-        .ra_hours
-        .zip(progress.dec_degrees)
-        .and_then(|(ra, dec)| coordinates(ra, dec).ok())
-        .map_or(EventPayload::None, EventPayload::Coordinates)
-}
-
 /// Hours and degrees of date, as the ASIAIR gives them, as coordinates.
-fn coordinates(ra_hours: f64, dec_degrees: f64) -> Result<Coordinates, ScopinatorError> {
+pub(super) fn coordinates(ra_hours: f64, dec_degrees: f64) -> Result<Coordinates, ScopinatorError> {
     let bad = |e: scopinator_types::TypeError| {
         ScopinatorError::Backend(format!(
             "the ASIAIR reports a position that is no position: {e}"
@@ -659,7 +622,6 @@ impl Mount for AsiairMount {
             state.parked = false;
             state.parking = false;
         }
-        self.inner.emit(EventType::SlewStarted, EventPayload::None);
         Ok(())
     }
 

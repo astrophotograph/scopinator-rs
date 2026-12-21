@@ -256,6 +256,15 @@ impl AsiairBackend {
         }
 
         let id = Self::id_for(host);
+        // Before any device is asked for anything, so that no event of
+        // theirs is missed.
+        let translator = super::events::spawn(
+            id.clone(),
+            Arc::clone(&event_bus),
+            Arc::clone(&mount),
+            main.as_ref().map(|main| Arc::clone(&main.control)),
+        );
+        watchers.push(translator);
         let mut mount_device = AsiairMount::new(Arc::clone(&mount), &id, Arc::clone(&event_bus))
             .with_timing(config.mount_timing);
         if let Some(site) = config.site {
@@ -271,7 +280,6 @@ impl AsiairBackend {
                     CameraClient::new(Arc::clone(&control)),
                     Arc::clone(&image),
                     &id,
-                    Arc::clone(&event_bus),
                 )
                 .with_timing(config.camera_timing);
                 if let Some(name) = &config.camera {
@@ -280,13 +288,9 @@ impl AsiairBackend {
                 if let Err(error) = camera.connect().await {
                     tracing::warn!(backend = %id, %error, "the ASIAIR's camera could not be opened");
                 }
-                let focuser = AsiairFocuser::new(
-                    FocuserClient::new(Arc::clone(&control)),
-                    &id,
-                    Arc::clone(&event_bus),
-                )
-                .with_focuser(config.focuser)
-                .with_timing(config.focuser_timing);
+                let focuser = AsiairFocuser::new(FocuserClient::new(Arc::clone(&control)), &id)
+                    .with_focuser(config.focuser)
+                    .with_timing(config.focuser_timing);
                 // An ASIAIR without a focuser refuses to open one.
                 let focuser = match focuser.connect().await {
                     Ok(()) => Some(Arc::new(focuser)),

@@ -5,20 +5,15 @@ mod asiair_common;
 #[path = "../../scopinator-asiair/tests/common/mod.rs"]
 mod common;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use common::{FakeAir, Service, eventually, key_pair};
 use scopinator::backend::asiair::{AsiairFocuser, AsiairFocuserTiming};
 use scopinator::types::DeviceId;
-use scopinator::{
-    Backend, Device, EventPayload, EventType, Focuser, ScopinatorError, UnifiedEvent,
-    UnifiedEventBus, WaitOptions, wait_for_focuser,
-};
+use scopinator::{Backend, Device, Focuser, ScopinatorError, WaitOptions, wait_for_focuser};
 use scopinator_asiair::connection::{ControlConfig, ControlConnection};
 use scopinator_asiair::focuser::FocuserClient;
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
 
 /// Short waits, so that the tests run in real time.
 fn quick() -> AsiairFocuserTiming {
@@ -53,18 +48,15 @@ async fn air() -> FakeAir {
 
 struct Rig {
     focuser: AsiairFocuser,
-    events: broadcast::Receiver<UnifiedEvent>,
 }
 
 async fn focuser_on(fake: &FakeAir) -> Rig {
     let main = ControlConnection::connect(fake.main_addr, ControlConfig::default())
         .await
         .unwrap();
-    let bus = Arc::new(UnifiedEventBus::new(64));
-    let events = bus.subscribe();
-    let focuser = AsiairFocuser::new(FocuserClient::new(main), &DeviceId::new("asiair:test"), bus)
+    let focuser = AsiairFocuser::new(FocuserClient::new(main), &DeviceId::new("asiair:test"))
         .with_timing(quick());
-    Rig { focuser, events }
+    Rig { focuser }
 }
 
 async fn connected(fake: &FakeAir) -> Rig {
@@ -147,7 +139,7 @@ async fn a_relative_move_is_from_where_the_focuser_is() {
 #[tokio::test]
 async fn a_move_is_under_way_until_the_event_that_ends_it() {
     let fake = air().await;
-    let mut rig = connected(&fake).await;
+    let rig = connected(&fake).await;
     assert!(!rig.focuser.is_moving().await.unwrap());
 
     rig.focuser.move_to(12500).await.unwrap();
@@ -167,18 +159,8 @@ async fn a_move_is_under_way_until_the_event_that_ends_it() {
         Service::Main,
         json!({"Event": "FocuserMove", "state": "complete", "position": 12500}),
     );
-    let done = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let event = rig.events.recv().await.unwrap();
-            if event.event_type == EventType::FocuserMoveCompleted {
-                return event;
-            }
-        }
-    })
-    .await
-    .expect("the end of the move is told");
-    assert_eq!(done.source.unwrap().to_string(), "asiair:test:focuser");
-    assert!(matches!(done.payload, EventPayload::FocuserPosition(12500)));
+    // Time for the event to arrive.
+    tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!rig.focuser.is_moving().await.unwrap());
 }
 

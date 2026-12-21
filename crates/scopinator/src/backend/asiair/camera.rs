@@ -15,12 +15,12 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::events::failure_text;
 use super::neutral;
 use crate::device::capabilities::CameraCapabilities;
 use crate::device::status::{CameraStatus, DeviceStatus};
 use crate::device::traits::{Camera, Device};
 use crate::error::ScopinatorError;
-use crate::event::{EventPayload, EventType, UnifiedEvent, UnifiedEventBus};
 
 /// How long an [`AsiairCamera`] waits for the ASIAIR to do what it does in
 /// its own time.
@@ -94,10 +94,8 @@ struct State {
 
 struct Inner {
     id: DeviceId,
-    backend_id: DeviceId,
     client: CameraClient,
     image: Arc<ImageConnection>,
-    event_bus: Arc<UnifiedEventBus>,
     settings: Mutex<Settings>,
     state: Mutex<State>,
     /// Until when the ASIAIR is taken to be busy with the frame it took
@@ -140,18 +138,11 @@ impl AsiairCamera {
     /// The main camera on the main service's `client` connection, with its
     /// images from `image`, of the backend whose id is `backend_id`
     /// (`asiair:<host>`). Nothing is sent until [`connect`](Device::connect).
-    pub fn new(
-        client: CameraClient,
-        image: Arc<ImageConnection>,
-        backend_id: &DeviceId,
-        event_bus: Arc<UnifiedEventBus>,
-    ) -> Self {
+    pub fn new(client: CameraClient, image: Arc<ImageConnection>, backend_id: &DeviceId) -> Self {
         let inner = Arc::new(Inner {
             id: DeviceId::new(format!("{backend_id}:camera")),
-            backend_id: backend_id.clone(),
             client,
             image,
-            event_bus,
             settings: Mutex::new(Settings {
                 name: None,
                 timing: AsiairCameraTiming::default(),
@@ -271,15 +262,6 @@ fn plan(settings: &ExposureSettings) -> Result<Plan, ScopinatorError> {
     })
 }
 
-fn failure_text(code: Option<i64>, error: Option<&str>) -> String {
-    match (code, error) {
-        (Some(code), Some(error)) => format!("{error} (code {code})"),
-        (Some(code), None) => format!("code {code}"),
-        (None, Some(error)) => error.to_string(),
-        (None, None) => "no reason given".to_string(),
-    }
-}
-
 impl Inner {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -291,11 +273,6 @@ impl Inner {
 
     fn timing(&self) -> AsiairCameraTiming {
         self.settings().timing
-    }
-
-    fn emit(&self, event_type: EventType, payload: EventPayload) {
-        self.event_bus
-            .emit(UnifiedEvent::new(self.backend_id.clone(), event_type, payload).about("camera"));
     }
 
     /// The name of the camera to open: the one configured, or the one with
@@ -392,7 +369,6 @@ impl Inner {
                 _ => neutral(error),
             });
         }
-        self.emit(EventType::ExposureStarted, EventPayload::None);
         Ok(())
     }
 
@@ -538,9 +514,6 @@ impl Inner {
                 if ours {
                     state.exposure = Exposure::Ready;
                     state.reopened = false;
-                    drop(state);
-                    self.emit(EventType::ExposureCompleted, EventPayload::None);
-                    self.emit(EventType::ImageReady, EventPayload::None);
                 }
                 false
             }
@@ -555,17 +528,8 @@ impl Inner {
                     );
                 }
                 if ours {
-                    state.exposure = Exposure::Failed(message.clone());
+                    state.exposure = Exposure::Failed(message);
                 }
-                drop(state);
-                self.emit(
-                    EventType::Error,
-                    EventPayload::Error {
-                        code: code.and_then(|code| i32::try_from(code).ok()).unwrap_or(-1),
-                        message,
-                        kind: Some("exposure".into()),
-                    },
-                );
                 reopen
             }
             ExposureState::Unknown(_) => false,

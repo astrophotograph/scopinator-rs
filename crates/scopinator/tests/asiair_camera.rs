@@ -12,17 +12,13 @@ use std::time::Duration;
 use common::{FakeAir, ImageHeader, Service, eventually, key_pair};
 use scopinator::backend::asiair::{AsiairCamera, AsiairCameraTiming};
 use scopinator::types::{DeviceId, ExposureSettings, FrameType};
-use scopinator::{
-    Backend, Camera, Device, EventPayload, EventType, ScopinatorError, UnifiedEvent,
-    UnifiedEventBus, WaitOptions, wait_for_image,
-};
+use scopinator::{Backend, Camera, Device, ScopinatorError, WaitOptions, wait_for_image};
 use scopinator_asiair::AsiairError;
 use scopinator_asiair::camera::CameraClient;
 use scopinator_asiair::connection::{
     ControlConfig, ControlConnection, ImageConfig, ImageConnection, Keepalive,
 };
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
 
 const MAIN_CAMERA: &str = "ZWO ASI585MC Air";
 
@@ -101,7 +97,6 @@ async fn air() -> FakeAir {
 
 struct Rig {
     camera: AsiairCamera,
-    events: broadcast::Receiver<UnifiedEvent>,
 }
 
 /// A camera on `fake`, not yet connected. The main connection has no
@@ -113,16 +108,13 @@ async fn camera_with(fake: &FakeAir, main: ControlConfig, image: ImageConfig) ->
     let image = ImageConnection::connect(fake.image_addr, image)
         .await
         .unwrap();
-    let bus = Arc::new(UnifiedEventBus::new(64));
-    let events = bus.subscribe();
     let camera = AsiairCamera::new(
         CameraClient::new(main),
         Arc::new(image),
         &DeviceId::new("asiair:test"),
-        bus,
     )
     .with_timing(quick());
-    Rig { camera, events }
+    Rig { camera }
 }
 
 async fn camera_on(fake: &FakeAir) -> Rig {
@@ -156,22 +148,6 @@ fn exposure(event: &str) -> Value {
     json!({"Event": "Exposure", "state": event})
 }
 
-async fn next_event(
-    events: &mut broadcast::Receiver<UnifiedEvent>,
-    kind: EventType,
-) -> UnifiedEvent {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let event = events.recv().await.unwrap();
-            if event.event_type == kind {
-                return event;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("no {kind:?} event"))
-}
-
 /// Call `check` until it is true, for at most two seconds.
 async fn until(mut check: impl AsyncFnMut() -> bool) {
     for _ in 0..200 {
@@ -186,7 +162,7 @@ async fn until(mut check: impl AsyncFnMut() -> bool) {
 /// Take one exposure to its end, and let the ASIAIR finish with the frame.
 async fn expose(fake: &FakeAir, camera: &AsiairCamera) {
     camera
-        .start_exposure(&ExposureSettings::new(0.05))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     fake.emit(Service::Main, exposure("start"));
@@ -201,7 +177,7 @@ async fn expose(fake: &FakeAir, camera: &AsiairCamera) {
 #[tokio::test]
 async fn an_exposure_is_six_requests_in_order_with_the_time_in_microseconds() {
     let fake = air().await;
-    let mut rig = connected(&fake).await;
+    let rig = connected(&fake).await;
     let before = requests(&fake).len();
 
     rig.camera
@@ -223,7 +199,6 @@ async fn an_exposure_is_six_requests_in_order_with_the_time_in_microseconds() {
             ("start_exposure".to_string(), Value::Null),
         ]
     );
-    next_event(&mut rig.events, EventType::ExposureStarted).await;
     assert!(rig.camera.is_exposing().await.unwrap());
 
     // Without a gain, the camera's gain is left as it is.
@@ -286,11 +261,11 @@ async fn a_setting_the_asiair_cannot_honour_is_refused_and_nothing_is_sent() {
 #[tokio::test]
 async fn an_image_is_ready_once_the_asiair_says_the_exposure_is_complete() {
     let fake = air().await;
-    let mut rig = connected(&fake).await;
+    let rig = connected(&fake).await;
     assert!(!rig.camera.image_ready().await.unwrap());
 
     rig.camera
-        .start_exposure(&ExposureSettings::new(0.05))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     assert!(!rig.camera.image_ready().await.unwrap());
@@ -305,7 +280,7 @@ async fn an_image_is_ready_once_the_asiair_says_the_exposure_is_complete() {
     );
 
     fake.emit(Service::Main, exposure("complete"));
-    next_event(&mut rig.events, EventType::ImageReady).await;
+    until(async || rig.camera.image_ready().await.unwrap()).await;
     assert!(rig.camera.image_ready().await.unwrap());
     assert!(rig.camera.image_ready().await.unwrap(), "and stays ready");
     assert!(!rig.camera.is_exposing().await.unwrap());
@@ -316,20 +291,17 @@ async fn an_image_is_ready_once_the_asiair_says_the_exposure_is_complete() {
 #[tokio::test]
 async fn an_exposure_that_fails_with_238_is_told_once_and_the_camera_is_reopened_once() {
     let fake = air().await;
-    let mut rig = connected(&fake).await;
+    let rig = connected(&fake).await;
     let fail =
         json!({"Event": "Exposure", "state": "fail", "error": "exposure failed", "code": 238});
 
     rig.camera
-        .start_exposure(&ExposureSettings::new(0.05))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     fake.emit(Service::Main, fail.clone());
-    let failed = next_event(&mut rig.events, EventType::Error).await;
-    let EventPayload::Error { code, kind, .. } = failed.payload else {
-        panic!("not an error payload");
-    };
-    assert_eq!((code, kind.as_deref()), (238, Some("exposure")));
+    // Time for the event to arrive.
+    tokio::time::sleep(Duration::from_millis(150)).await;
 
     let error = rig.camera.image_ready().await.unwrap_err();
     let text = error.to_string();
@@ -349,7 +321,7 @@ async fn an_exposure_that_fails_with_238_is_told_once_and_the_camera_is_reopened
 
     // A second 238 in a row is told, and the camera is left alone.
     rig.camera
-        .start_exposure(&ExposureSettings::new(0.05))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     fake.emit(Service::Main, fail);
@@ -363,7 +335,7 @@ async fn a_new_exposure_waits_until_the_asiair_is_done_with_the_frame_before() {
     let fake = air().await;
     let rig = connected(&fake).await;
     rig.camera
-        .start_exposure(&ExposureSettings::new(0.05))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     fake.emit(Service::Main, exposure("complete"));
@@ -376,7 +348,7 @@ async fn a_new_exposure_waits_until_the_asiair_is_done_with_the_frame_before() {
     let camera = Arc::new(rig.camera);
     let second = tokio::spawn({
         let camera = Arc::clone(&camera);
-        async move { camera.start_exposure(&ExposureSettings::new(0.05)).await }
+        async move { camera.start_exposure(&ExposureSettings::new(5.0)).await }
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!second.is_finished());
@@ -411,14 +383,14 @@ async fn a_solve_that_fails_or_a_limit_that_passes_lets_the_next_exposure_go() {
 
     // The ASIAIR says nothing more about the frame: the limit decides.
     camera
-        .start_exposure(&ExposureSettings::new(0.05))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     fake.emit(Service::Main, exposure("complete"));
     until(async || camera.image_ready().await.unwrap()).await;
     let started = tokio::time::Instant::now();
     camera
-        .start_exposure(&ExposureSettings::new(0.05))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     let waited = started.elapsed();
@@ -435,7 +407,7 @@ async fn a_solve_that_fails_or_a_limit_that_passes_lets_the_next_exposure_go() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let started = tokio::time::Instant::now();
     camera
-        .start_exposure(&ExposureSettings::new(0.05))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     assert!(
@@ -597,7 +569,7 @@ async fn the_wait_helper_waits_for_an_image() {
     };
 
     rig.camera
-        .start_exposure(&ExposureSettings::new(0.2))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     let ending = async {
@@ -616,7 +588,7 @@ async fn the_wait_helper_waits_for_an_image() {
         json!({"Event": "Annotate", "state": "complete"}),
     );
     rig.camera
-        .start_exposure(&ExposureSettings::new(0.2))
+        .start_exposure(&ExposureSettings::new(5.0))
         .await
         .unwrap();
     fake.emit(

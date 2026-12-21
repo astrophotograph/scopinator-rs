@@ -8,6 +8,7 @@
 
 mod backend;
 mod camera;
+mod events;
 mod focuser;
 mod mount;
 

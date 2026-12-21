@@ -12,12 +12,12 @@ use scopinator_types::{DeviceId, DeviceInfo, DeviceKind, FocuserPosition};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
+use super::events::failure_text;
 use super::neutral;
 use crate::device::capabilities::FocuserCapabilities;
 use crate::device::status::DeviceStatus;
 use crate::device::traits::{Device, Focuser};
 use crate::error::ScopinatorError;
-use crate::event::{EventPayload, EventType, UnifiedEvent, UnifiedEventBus};
 
 /// How long an [`AsiairFocuser`] waits for the ASIAIR to do what it does in
 /// its own time.
@@ -74,9 +74,7 @@ struct State {
 
 struct Inner {
     id: DeviceId,
-    backend_id: DeviceId,
     client: FocuserClient,
-    event_bus: Arc<UnifiedEventBus>,
     settings: Mutex<Settings>,
     state: Mutex<State>,
 }
@@ -107,16 +105,10 @@ impl AsiairFocuser {
     /// The focuser on the main service's `client` connection, of the
     /// backend whose id is `backend_id` (`asiair:<host>`). Nothing is sent
     /// until [`connect`](Device::connect).
-    pub fn new(
-        client: FocuserClient,
-        backend_id: &DeviceId,
-        event_bus: Arc<UnifiedEventBus>,
-    ) -> Self {
+    pub fn new(client: FocuserClient, backend_id: &DeviceId) -> Self {
         let inner = Arc::new(Inner {
             id: DeviceId::new(format!("{backend_id}:focuser")),
-            backend_id: backend_id.clone(),
             client,
-            event_bus,
             settings: Mutex::new(Settings {
                 focuser: 0,
                 timing: AsiairFocuserTiming::default(),
@@ -175,11 +167,6 @@ impl Inner {
 
     fn timing(&self) -> AsiairFocuserTiming {
         self.settings().timing
-    }
-
-    fn emit(&self, event_type: EventType, payload: EventPayload) {
-        self.event_bus
-            .emit(UnifiedEvent::new(self.backend_id.clone(), event_type, payload).about("focuser"));
     }
 
     /// The far end of the travel, if the focuser has said.
@@ -311,38 +298,16 @@ impl Inner {
             return;
         };
         let mut held = self.state();
-        let Move::Accepted { target, .. } = held.moving else {
+        if !matches!(held.moving, Move::Accepted { .. }) {
             return;
-        };
+        }
         match state.as_deref() {
-            Some("complete") => {
-                held.moving = Move::Idle;
-                drop(held);
-                self.emit(
-                    EventType::FocuserMoveCompleted,
-                    EventPayload::FocuserPosition(target),
-                );
-            }
+            Some("complete") => held.moving = Move::Idle,
             Some("fail") => {
-                let message = match (
-                    raw.get("error").and_then(serde_json::Value::as_str),
+                held.moving = Move::Failed(failure_text(
                     raw.get("code").and_then(serde_json::Value::as_i64),
-                ) {
-                    (Some(error), Some(code)) => format!("{error} (code {code})"),
-                    (Some(error), None) => error.to_string(),
-                    (None, Some(code)) => format!("code {code}"),
-                    (None, None) => "no reason given".to_string(),
-                };
-                held.moving = Move::Failed(message.clone());
-                drop(held);
-                self.emit(
-                    EventType::Error,
-                    EventPayload::Error {
-                        code: -1,
-                        message,
-                        kind: Some("focuser move".into()),
-                    },
-                );
+                    raw.get("error").and_then(serde_json::Value::as_str),
+                ));
             }
             // Under way, or a state not known here: the focuser's own
             // state decides.

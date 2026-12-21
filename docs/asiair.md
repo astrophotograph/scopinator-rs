@@ -139,6 +139,31 @@ given and the ASIAIR opened a focuser as the backend connected. An ASIAIR withou
 - `halt` uses a request (`stop_focuser`) whose name has not been seen to work on a device. On
   an ASIAIR that does not know it, `halt` is `NotSupported`.
 
+## Events
+
+The backend puts on the event bus what the ASIAIR reports, with the instrument's id
+(`asiair:<host>`) and the device as the source:
+
+| The ASIAIR reports | Event |
+| --- | --- |
+| a slew under way (the first report of it) | `SlewStarted` |
+| a slew complete | `SlewCompleted`, with the position if given |
+| a slew failed | `SlewFailed`, with its words and code |
+| a park, asked for through this library, complete | `Parked` |
+| a park failed | `Error` (`park`) |
+| an exposure started | `ExposureStarted` |
+| an exposure complete | `ExposureCompleted`, then `ImageReady` |
+| an exposure failed | `Error` (`exposure`) |
+| a focuser move complete | `FocuserMoveCompleted`, with the position if given |
+| a focuser move failed | `Error` (`focuser move`) |
+| a connection lost | `Disconnected`, once until all are back |
+| all connections up | `Connected` |
+
+These come from the ASIAIR's own reports, so a slew or an exposure started in the phone app
+is told like one started here, and an exposure the ASIAIR accepts and drops has no
+`ExposureStarted`. Its plate solving, annotating, guiding and health reports are not
+translated. A deliberate `disconnect()` emits nothing.
+
 ## Units
 
 The ASIAIR's mount coordinates are of date (JNow), right ascension in hours and declination in

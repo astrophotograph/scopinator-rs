@@ -75,6 +75,11 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   moves within the focuser's range, relative moves from its position, no backlash
   compensation; `halt` is `NotSupported` on an ASIAIR that does not know `stop_focuser`.
   Tested against the fake only.
+- `scopinator`: the ASIAIR backend emits unified events from what the ASIAIR reports: slew
+  started, completed and failed, exposure started and completed, image ready, focuser move
+  completed, errors, and `Connected`/`Disconnected` once per instrument. See "Events" in
+  `docs/asiair.md`. `AsiairCamera::new` and `AsiairFocuser::new` take no event bus: a device
+  built outside an `AsiairBackend` emits nothing (the mount still emits `Parked`).
 - `scopinator-asiair`: `ControlConnection::session`, the number of the socket in use, which
   goes up on each reconnect; and `InteropKey` re-exported at the crate root.
 
