@@ -11,9 +11,9 @@ use scopinator_asiair::connection::{
 use scopinator_types::{DeviceId, SiteLocation};
 use tokio::sync::broadcast;
 
-use super::neutral;
+use super::{AsiairMount, AsiairMountTiming, neutral};
 use crate::backend::Backend;
-use crate::device::{Camera, FilterWheel, Focuser, Mount};
+use crate::device::{Camera, Device, FilterWheel, Focuser, Mount};
 use crate::error::ScopinatorError;
 use crate::event::UnifiedEventBus;
 
@@ -46,6 +46,9 @@ pub struct AsiairConfig {
     pub connect_timeout: Duration,
     /// How long a request waits for its reply, unless it says otherwise.
     pub request_timeout: Duration,
+    /// How long the mount waits for the ASIAIR to attach it and to keep
+    /// its site.
+    pub mount_timing: AsiairMountTiming,
 }
 
 impl AsiairConfig {
@@ -81,6 +84,11 @@ impl AsiairConfig {
         self.request_timeout = timeout;
         self
     }
+
+    pub fn with_mount_timing(mut self, timing: AsiairMountTiming) -> Self {
+        self.mount_timing = timing;
+        self
+    }
 }
 
 impl Default for AsiairConfig {
@@ -94,6 +102,7 @@ impl Default for AsiairConfig {
             image_port: Self::IMAGE_PORT,
             connect_timeout: control.connect_timeout,
             request_timeout: control.request_timeout,
+            mount_timing: AsiairMountTiming::default(),
         }
     }
 }
@@ -129,6 +138,7 @@ pub struct AsiairBackend {
     event_bus: Arc<UnifiedEventBus>,
     site: Option<SiteLocation>,
     mount: Arc<ControlConnection>,
+    mount_device: Arc<AsiairMount>,
     main: Option<MainLink>,
     restored: broadcast::Sender<AirService>,
     watchers: Vec<tokio::task::JoinHandle<()>>,
@@ -147,6 +157,12 @@ impl AsiairBackend {
     /// service. Connecting without a key is not an error: the backend then
     /// has the mount only, and [`unavailable`](Self::unavailable) says so.
     /// A key the ASIAIR refuses is an error, and nothing stays connected.
+    ///
+    /// The mount is connected as [`AsiairMount`]'s `connect` describes: the
+    /// ASIAIR is asked to attach it unless it is attached, and given the
+    /// configured site. An ASIAIR may have no mount, so a mount that cannot
+    /// be attached is logged and is not an error here: the backend still
+    /// hands the mount out, and its `connect` can be tried again.
     pub async fn connect(
         host: Ipv4Addr,
         config: AsiairConfig,
@@ -189,12 +205,23 @@ impl AsiairBackend {
             )));
         }
 
+        let id = Self::id_for(host);
+        let mut mount_device = AsiairMount::new(Arc::clone(&mount), &id, Arc::clone(&event_bus))
+            .with_timing(config.mount_timing);
+        if let Some(site) = config.site {
+            mount_device = mount_device.with_site(site);
+        }
+        if let Err(error) = mount_device.connect().await {
+            tracing::warn!(backend = %id, %error, "the ASIAIR's mount could not be connected");
+        }
+
         Ok(Self {
-            id: Self::id_for(host),
+            id,
             host,
             event_bus,
             site: config.site,
             mount,
+            mount_device: Arc::new(mount_device),
             main,
             restored,
             watchers,
@@ -252,6 +279,11 @@ impl AsiairBackend {
     /// not cover (with [`scopinator_asiair::mount::MountClient`]).
     pub fn mount_connection(&self) -> &Arc<ControlConnection> {
         &self.mount
+    }
+
+    /// The mount as its concrete type.
+    pub fn asiair_mount(&self) -> &Arc<AsiairMount> {
+        &self.mount_device
     }
 
     /// The connection to the main service, if a key was given.
@@ -322,7 +354,7 @@ impl Backend for AsiairBackend {
     }
 
     fn mount(&self) -> Option<Arc<dyn Mount>> {
-        None
+        Some(Arc::clone(&self.mount_device) as Arc<dyn Mount>)
     }
 
     async fn cameras(&self) -> Result<Vec<Arc<dyn Camera>>, ScopinatorError> {
@@ -337,7 +369,9 @@ impl Backend for AsiairBackend {
         None
     }
 
-    /// Close every connection, and return once they are closed.
+    /// Close every connection, and return once they are closed. The mount
+    /// stays attached to the ASIAIR: detaching it would make the ASIAIR
+    /// forget its site (`mount().disconnect()` does detach it).
     async fn disconnect(&self) -> Result<(), ScopinatorError> {
         for watcher in &self.watchers {
             watcher.abort();

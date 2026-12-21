@@ -5,9 +5,9 @@ built in) over the ASIAIR's own network protocol, the one its phone app uses (fe
 off by default).
 
 **State of this backend.** It is being built, and nothing in it has been run against a real
-ASIAIR yet: everything is tested against a simulated one. Today the backend opens and keeps the
-connections; the mount, camera and focuser devices arrive in later changes, and until then
-`mount()`, `cameras()`, `focuser()` and `filter_wheel()` return nothing. What is known about
+ASIAIR yet: everything is tested against a simulated one. Today the backend has the mount; the
+camera and focuser arrive in later changes, and until then `cameras()`, `focuser()` and
+`filter_wheel()` return nothing. What is known about
 the protocol comes from <https://github.com/cpius/air-control>, which documents it from the
 app and from one rig (an ASI585MC Air with an AM5N, firmware 43.97).
 
@@ -69,6 +69,32 @@ The ASIAIR has one state, and every client shares it: which page it is on (previ
 autorun, ...), which camera and focuser are open, what the camera is doing. The phone app
 changes that state as it is used, and so does this backend. Running both at the same time is
 not supported: each will find the device in a state the other left it in.
+
+## The mount
+
+`backend.mount()` is the mount the ASIAIR has attached, as a `Mount`.
+
+- **Connecting.** When the backend connects, the ASIAIR is asked to attach its mount, unless
+  one is attached already. An ASIAIR without a mount is not an error: the mount is handed out
+  unconnected, and `connect()` on it can be tried again. Disconnecting the backend leaves the
+  mount attached; `mount.disconnect()` detaches it.
+- **The site.** Attaching a mount makes the ASIAIR forget its site, some seconds *after* it has
+  reported the mount attached, and a site written in between is undone. With
+  `AsiairConfig::with_site`, the mount writes the site and reads it back until it has stayed
+  for six seconds (it gives up after thirty), on connecting and each time the ASIAIR comes
+  back from a restart. `set_site` does the same. An ASIAIR with no site holds latitude 0,
+  longitude 0: `get_site` then answers `NotReady`, and every altitude and azimuth is wrong.
+- **Slews.** `slew_to_coordinates` returns when the ASIAIR has accepted the slew. The ASIAIR
+  then reports on it in events, and `is_slewing` goes by those. A mount that refuses a goto
+  (the ASIAIR's code 300, a known state of an AM5) is an error with that code, and the goto
+  is not sent again.
+- **Parking.** `park` sends the ASIAIR's park, which on an AM5 is "go home". The ASIAIR is not
+  known to say whether a mount is parked, so `is_parked` is true only after a park started
+  from this program has ended, until this program moves the mount or sees it slew.
+- **Moving by hand.** `move_axis` moves at the rate selected on the ASIAIR, whatever speed is
+  asked for, and **keeps moving until `stop_motion`**. Stopping one axis stops both.
+- Not available: unpark, find home, side of pier, pulse guiding, slewing to an altitude and
+  azimuth.
 
 ## Units
 

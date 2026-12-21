@@ -55,6 +55,13 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
   reports each time a control service has been reconnected to. The devices come later:
   `mount()`, `cameras()`, `focuser()` and `filter_wheel()` return nothing yet. See
   `docs/asiair.md`. `ScopinatorError::Asiair` is the new error variant under the feature.
+- `scopinator`: `backend::asiair::AsiairMount`, the mount attached to an ASIAIR as a `Mount`,
+  handed out by `AsiairBackend::mount()`. Targets are converted to the equinox of date
+  before they are sent; a slew's end and failure come from the ASIAIR's events; the site
+  given in `AsiairConfig` is written until it stays, on connecting and after the ASIAIR
+  restarts. `is_parked` knows only of parks started from this program, and `move_axis` moves
+  at the rate selected on the ASIAIR until `stop_motion`. Tested against the fake only: it
+  has not moved a real mount.
 - `scopinator-asiair`: `ControlConnection::session`, the number of the socket in use, which
   goes up on each reconnect; and `InteropKey` re-exported at the crate root.
 
