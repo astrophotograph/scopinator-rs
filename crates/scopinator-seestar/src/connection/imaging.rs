@@ -201,6 +201,10 @@ async fn run_imaging_connected(
     let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
     interval.tick().await; // skip first
 
+    // A `JoinHandle` that has given its result must not be polled again
+    // (tokio panics), so the branch below records that the reader ended.
+    let mut reader_done = false;
+
     loop {
         tokio::select! {
             _ = interval.tick() => {
@@ -228,14 +232,21 @@ async fn run_imaging_connected(
                 }
             }
             () = reconnect::stopped(&mut shutdown) => break,
-            _ = &mut reader_handle => break,
+            // The reader ended by itself: EOF, a read error, or silence.
+            _ = &mut reader_handle => {
+                reader_done = true;
+                break;
+            }
         }
     }
 
     // Stopped and waited for, so that both halves of the socket are gone
-    // (and it is closed) when this returns.
-    reader_handle.abort();
-    let _ = reader_handle.await;
+    // (and it is closed) when this returns. A reader that has already ended
+    // has dropped its half.
+    if !reader_done {
+        reader_handle.abort();
+        let _ = reader_handle.await;
+    }
 }
 
 /// Reader loop: read frames until EOF, error, or shutdown.
@@ -725,5 +736,140 @@ mod tests {
         let mut buf = [0u8; HEADER_SIZE];
         let frame = read_frame(&mut mock, &mut buf).await.unwrap().unwrap();
         assert_eq!(&frame.data[..], b"abcdefgh");
+    }
+
+    // --- The connection loop against a listener on loopback ---
+
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpStream as Peer};
+
+    struct Link {
+        listener: TcpListener,
+        frames: broadcast::Receiver<Arc<ImageFrame>>,
+        connected: Arc<AtomicBool>,
+        commands: mpsc::Sender<Vec<u8>>,
+        shutdown: watch::Sender<bool>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    async fn link() -> Link {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (frame_tx, frames) = broadcast::channel(16);
+        let connected = Arc::new(AtomicBool::new(false));
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let (commands, cmd_rx) = mpsc::channel(8);
+        let task = tokio::spawn(run(
+            addr,
+            frame_tx,
+            Arc::clone(&connected),
+            shutdown_rx,
+            cmd_rx,
+        ));
+        Link {
+            listener,
+            frames,
+            connected,
+            commands,
+            shutdown,
+            task,
+        }
+    }
+
+    impl Link {
+        async fn accept(&self) -> Peer {
+            let accept = self.listener.accept();
+            let (peer, _) = tokio::time::timeout(Duration::from_secs(10), accept)
+                .await
+                .expect("the client did not connect")
+                .unwrap();
+            peer
+        }
+
+        async fn wait_connected(&self, want: bool) {
+            for _ in 0..500 {
+                if self.connected.load(Ordering::Acquire) == want {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("connected never became {want}");
+        }
+
+        async fn frame(&mut self) -> Arc<ImageFrame> {
+            tokio::time::timeout(Duration::from_secs(10), self.frames.recv())
+                .await
+                .expect("no frame arrived")
+                .unwrap()
+        }
+
+        /// The task must end by the shutdown, not by a panic.
+        async fn stop(self) {
+            self.shutdown.send(true).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), self.task)
+                .await
+                .expect("the connection task did not stop")
+                .expect("the connection task panicked");
+        }
+    }
+
+    async fn send_frame(peer: &mut Peer, payload: &[u8]) {
+        let header = make_header(payload.len() as u32, frame_id::VIEW, 4, 2);
+        peer.write_all(&header).await.unwrap();
+        peer.write_all(payload).await.unwrap();
+    }
+
+    /// Checks the whole recovery after the far side closed the socket.
+    async fn recovers(mut link: Link, first: Peer) {
+        drop(first);
+        link.wait_connected(false).await;
+
+        let mut second = link.accept().await;
+        link.wait_connected(true).await;
+
+        send_frame(&mut second, b"second!!").await;
+        assert_eq!(&link.frame().await.data[..], b"second!!");
+
+        link.commands.send(b"a command\r\n".to_vec()).await.unwrap();
+        let mut got = [0u8; 11];
+        tokio::time::timeout(Duration::from_secs(10), second.read_exact(&mut got))
+            .await
+            .expect("the command did not reach the far side")
+            .unwrap();
+        assert_eq!(&got, b"a command\r\n");
+
+        link.stop().await;
+    }
+
+    #[tokio::test]
+    async fn reconnects_after_the_far_side_closes_an_idle_socket() {
+        let link = link().await;
+        let first = link.accept().await;
+        link.wait_connected(true).await;
+        recovers(link, first).await;
+    }
+
+    #[tokio::test]
+    async fn reconnects_after_the_far_side_closes_during_a_stream() {
+        let mut link = link().await;
+        let mut first = link.accept().await;
+        for payload in [b"frame 01", b"frame 02", b"frame 03"] {
+            send_frame(&mut first, payload).await;
+            assert_eq!(&link.frame().await.data[..], payload);
+        }
+        recovers(link, first).await;
+    }
+
+    #[tokio::test]
+    async fn reconnects_after_a_frame_cut_short() {
+        let mut link = link().await;
+        let mut first = link.accept().await;
+        send_frame(&mut first, b"frame 01").await;
+        link.frame().await;
+        // A header promising more than is sent, then the close.
+        let header = make_header(64, frame_id::VIEW, 4, 2);
+        first.write_all(&header).await.unwrap();
+        first.write_all(b"short").await.unwrap();
+        recovers(link, first).await;
     }
 }

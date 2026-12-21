@@ -5,6 +5,19 @@ together. Versions before 1.0 may break API in a minor release; each entry says 
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-21
+
+A release of `scopinator-seestar` alone, made from 0.10.1 with this one fix. The other
+crates stay at 0.10.1.
+
+### Fixed
+
+- `scopinator-seestar`: the image socket is reconnected after the telescope (or a proxy in
+  front of it) closes it. Before, the close made the imaging task panic (`JoinHandle polled
+  after completion`) and end: no frames arrived again, and `is_imaging_connected()` went on
+  answering `true`, until the client was disconnected and connected again. The same held
+  for a read error and for the receive timeout on that socket.
+
 ## [0.10.1] - 2026-12-03
 
 ### Fixed

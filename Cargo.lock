@@ -1695,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "scopinator-seestar"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "aes-gcm",
  "arbitrary",
